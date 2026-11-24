@@ -22,6 +22,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/posture.dart';
 
 /// `PostureReportStatus` on the wire.
@@ -136,6 +137,7 @@ class PostureEdgeException implements Exception {
 
 /// Where and as whom to report.
 class PostureMonitorTarget {
+  final String? instanceId;
   final Uri proxyUrl;
   final int locationId;
   final String locationName;
@@ -143,6 +145,7 @@ class PostureMonitorTarget {
   final String token;
 
   const PostureMonitorTarget({
+    this.instanceId,
     required this.proxyUrl,
     required this.locationId,
     required this.locationName,
@@ -162,6 +165,8 @@ abstract interface class PostureReportTransport {
     required String clientVersion,
     DevicePostureFacts? facts,
     String digest,
+    String? hardwareKeySignature,
+    String? hardwareKeyFingerprint,
   });
 }
 
@@ -224,6 +229,7 @@ class PostureMonitor {
   /// Sent with every report; empty uses the version in the collected facts.
   final String clientVersion;
   final Duration retryDelay;
+  final HardwareKeyClient? hwKey;
   final Random _random;
   final _cancelled = Completer<void>();
   final ValueNotifier<PostureMonitorStatus> status = ValueNotifier(
@@ -236,6 +242,7 @@ class PostureMonitor {
     required this.collect,
     this.clientVersion = '',
     this.retryDelay = const Duration(seconds: 30),
+    this.hwKey,
     Random? random,
   }) : _random = random ?? Random();
 
@@ -332,6 +339,26 @@ class PostureMonitor {
       sequence++;
       sendNow = false;
       retry = false;
+      String? hwSig;
+      String? hwFp;
+      final instanceId = target.instanceId;
+      if (hwKey != null && instanceId != null && instanceId.isNotEmpty) {
+        final effectiveDigest = full
+            ? canonicalFactsDigest(facts)
+            : serverDigest;
+        final msg = hwReportMessage(
+          target.locationId,
+          target.pubkey,
+          current.nonce,
+          sequence,
+          effectiveDigest,
+        );
+        try {
+          final signed = await hwKey!.signPayload(instanceId, msg);
+          hwSig = signed.signature;
+          hwFp = signed.fingerprint;
+        } catch (_) {}
+      }
       final PostureReportResult result;
       try {
         result = await transport.postureReport(
@@ -343,6 +370,8 @@ class PostureMonitor {
               : facts.clientVersion,
           facts: full ? facts : null,
           digest: full ? '' : serverDigest,
+          hardwareKeySignature: hwSig,
+          hardwareKeyFingerprint: hwFp,
         );
       } on PostureEdgeException catch (e) {
         if (e.unreachable) {

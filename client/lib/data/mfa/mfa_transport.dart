@@ -1,4 +1,5 @@
 import 'package:mobile/data/db/enums.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/data/proxy/mfa.dart';
 import 'package:mobile/data/proxy/mfa_flow.dart' as wire;
@@ -10,6 +11,7 @@ abstract class MfaTransport {
     required int networkId,
     required List<MfaMethod> plan,
     DevicePostureFacts? posture,
+    HardwareKeySignature? hardwareSignature,
   });
 
   Future<MfaStepChallenge> startStep(String token, MfaMethod method);
@@ -145,6 +147,7 @@ class LegacyMfaTransport implements MfaTransport {
     required int networkId,
     required List<MfaMethod> plan,
     DevicePostureFacts? posture,
+    HardwareKeySignature? hardwareSignature,
   }) async {
     if (plan.length != 1 ||
         plan.single == MfaMethod.fido2 ||
@@ -160,6 +163,7 @@ class LegacyMfaTransport implements MfaTransport {
         locationId: networkId,
         method: plan.single,
         posture: posture,
+        hardwareSignature: hardwareSignature,
       ),
     );
     return MfaSessionStart(
@@ -218,6 +222,7 @@ class MfaFlowProxyTransport implements MfaTransport {
     required int networkId,
     required List<MfaMethod> plan,
     DevicePostureFacts? posture,
+    HardwareKeySignature? hardwareSignature,
   }) async {
     final response = await _api.startMfaFlow(
       proxyUrl,
@@ -226,6 +231,7 @@ class MfaFlowProxyTransport implements MfaTransport {
         pubkey: devicePubkey,
         selectedMethods: plan,
         posture: posture,
+        hardwareSignature: hardwareSignature,
       ),
     );
     switch (response.outcome) {

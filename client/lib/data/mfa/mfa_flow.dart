@@ -1,5 +1,6 @@
 import 'package:mobile/data/db/enums.dart';
 import 'package:mobile/data/mfa/mfa_transport.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/posture.dart';
 
 /// What the server said about the proof just submitted.
@@ -32,6 +33,7 @@ class MfaStepRadiusChallenge extends MfaStepProgress {
 }
 
 typedef MfaPlanRefresh = Future<List<MfaMethod>?> Function();
+typedef MfaStartSigner = Future<HardwareKeySignature?> Function();
 
 /// Drives one connect-time MFA flow and keeps the preshared key out of widgets.
 class MfaFlowController {
@@ -44,6 +46,9 @@ class MfaFlowController {
   /// Device posture facts, sent with the start request when the location has
   /// posture policies. Core checks them before asking for any factor.
   final DevicePostureFacts? posture;
+
+  /// Optional Wave B hardware device signer invoked before each start call.
+  final MfaStartSigner? signStart;
 
   int _stepIndex = 0;
   String? _token;
@@ -62,6 +67,7 @@ class MfaFlowController {
     required this.networkId,
     this.refreshPlan,
     this.posture,
+    this.signStart,
   }) : _plan = List.unmodifiable(plan),
        assert(plan.isNotEmpty, 'a flow needs at least one step');
 
@@ -122,12 +128,16 @@ class MfaFlowController {
     }
   }
 
-  Future<MfaSessionStart> _start() => transport.start(
-    devicePubkey: devicePubkey,
-    networkId: networkId,
-    plan: _plan,
-    posture: posture,
-  );
+  Future<MfaSessionStart> _start() async {
+    final hardwareSignature = signStart == null ? null : await signStart!();
+    return transport.start(
+      devicePubkey: devicePubkey,
+      networkId: networkId,
+      plan: _plan,
+      posture: posture,
+      hardwareSignature: hardwareSignature,
+    );
+  }
 
   /// Asks for a fresh attempt of the current step (multi-step contract only).
   /// Core uses a FIDO2 challenge up with the first answer, right or wrong, so a

@@ -40,6 +40,8 @@ class _FakeTransport implements PostureReportTransport {
     required String clientVersion,
     DevicePostureFacts? facts,
     String digest = '',
+    String? hardwareKeySignature,
+    String? hardwareKeyFingerprint,
   }) async {
     calls.add({
       'path': 'report',

@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/data/db/database.dart';
 import 'package:mobile/data/db/enums.dart';
@@ -20,6 +21,7 @@ class _RejectingFlowTransport implements MfaTransport {
     required int networkId,
     required List<MfaMethod> plan,
     DevicePostureFacts? posture,
+    HardwareKeySignature? hardwareSignature,
   }) async {
     startCalls++;
     throw const MfaStartRejectedException('stale flow plan');
