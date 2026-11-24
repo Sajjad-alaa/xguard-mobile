@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/data/db/enums.dart';
 import 'package:mobile/data/mfa/mfa_flow.dart';
 import 'package:mobile/data/mfa/mfa_transport.dart';
+import 'package:mobile/data/posture/collect.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/data/proxy/mfa.dart';
 import 'package:mobile/data/proxy/mfa_flow.dart' as wire;
@@ -169,7 +170,7 @@ void main() {
         'os': PostureOs.android.wire,
         'client_version': '2.2.0',
         'collected_at': 1795341600,
-        'facts_revision': 3,
+        'facts_revision': 4,
         'os_version': '15',
         'os_name': 'Android 15',
         'disk_encrypted': true,
@@ -252,7 +253,7 @@ void main() {
         'os': PostureOs.ios.wire,
         'client_version': '0.0.0',
         'collected_at': 1795341600,
-        'facts_revision': 3,
+        'facts_revision': 4,
         'os_name': 'iOS',
       });
       expect(json.containsKey('os_version'), isFalse);
@@ -272,7 +273,7 @@ void main() {
         ),
         DateTime.utc(2026, 11, 22, 10, 0, 0),
       ).toJson();
-      expect(json['facts_revision'], 3);
+      expect(json['facts_revision'], 4);
       expect(json['mdm_enrolled'], isTrue);
       expect(json['developer_options_enabled'], isTrue);
       expect(json['adb_enabled'], isFalse);
@@ -533,6 +534,74 @@ void main() {
             'OS version',
           ),
         ),
+      );
+    });
+  });
+
+  group('Stage 2 custom checks and version matching', () {
+    test('postureFactsRevision is 4 and dottedVersionAtLeast compares segments', () {
+      expect(postureFactsRevision, 4);
+      expect(dottedVersionAtLeast('10.2.5', '10.2.4'), isTrue);
+      expect(dottedVersionAtLeast('10.2', '10.2.0'), isTrue);
+      expect(dottedVersionAtLeast('10.2.3-rc1', '10.2.3'), isTrue);
+      expect(dottedVersionAtLeast('10.1.9', '10.2'), isFalse);
+      expect(dottedVersionAtLeast('invalid', '10.0'), isNull);
+    });
+
+    test('evaluateMobileCustomChecks handles Android application checks and iOS/unsupported unknowns', () {
+      const checks = [
+        PostureCustomCheck(
+          id: 'cc_bd',
+          kind: PostureCustomCheckKind.application,
+          name: 'com.bitdefender.security',
+          minVersion: '3.4.0',
+        ),
+        PostureCustomCheck(
+          id: 'cc_old',
+          kind: PostureCustomCheckKind.application,
+          name: 'com.crowdstrike.falcon',
+          minVersion: '7.5.0',
+        ),
+        PostureCustomCheck(
+          id: 'cc_missing',
+          kind: PostureCustomCheckKind.application,
+          name: 'com.sentinelone.agent',
+        ),
+        PostureCustomCheck(
+          id: 'cc_proc',
+          kind: PostureCustomCheckKind.process,
+          name: 'falcon-sensor',
+        ),
+      ];
+
+      final androidResults = evaluateMobileCustomChecks(
+        os: PostureOs.android,
+        checks: checks,
+        installedApps: const {
+          'com.bitdefender.security': '3.5.1',
+          'com.crowdstrike.falcon': '7.4.9',
+        },
+      );
+      expect(androidResults.length, 4);
+      expect(androidResults[0].id, 'cc_bd');
+      expect(androidResults[0].outcome, PostureCheckOutcome.trueOutcome);
+      expect(androidResults[0].matchedDetail, contains('3.5.1'));
+      expect(androidResults[1].id, 'cc_old');
+      expect(androidResults[1].outcome, PostureCheckOutcome.falseOutcome);
+      expect(androidResults[1].matchedDetail, isNull);
+      expect(androidResults[2].id, 'cc_missing');
+      expect(androidResults[2].outcome, PostureCheckOutcome.falseOutcome);
+      expect(androidResults[3].id, 'cc_proc');
+      expect(androidResults[3].outcome, PostureCheckOutcome.unknown);
+
+      final iosResults = evaluateMobileCustomChecks(
+        os: PostureOs.ios,
+        checks: checks,
+        installedApps: const {'com.bitdefender.security': '3.5.1'},
+      );
+      expect(
+        iosResults.every((r) => r.outcome == PostureCheckOutcome.unknown),
+        isTrue,
       );
     });
   });

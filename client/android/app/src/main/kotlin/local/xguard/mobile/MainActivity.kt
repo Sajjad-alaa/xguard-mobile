@@ -41,6 +41,10 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "facts" -> result.success(postureFacts())
+                    "installedApps" -> {
+                        val packages = call.argument<List<String>>("packages") ?: emptyList()
+                        result.success(installedApps(packages))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -259,4 +263,19 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun globalFlag(name: String): Boolean? =
         runCatching { Settings.Global.getInt(contentResolver, name, 0) != 0 }.getOrNull()
+
+    private fun installedApps(packages: List<String>): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        val pm = packageManager ?: return out
+        for (raw in packages.take(100)) {
+            val pkg = raw.trim()
+            if (pkg.isEmpty() || pkg.length > 255) continue
+            runCatching {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageInfo(pkg, 0)
+                out[pkg] = info.versionName ?: ""
+            }
+        }
+        return out
+    }
 }

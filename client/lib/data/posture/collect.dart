@@ -34,6 +34,68 @@ Future<bool?> _iosPasscodeSet() => LocalAuthentication().isDeviceSupported();
 Future<Map<Object?, Object?>?> _iosFacts() =>
     _postureChannel.invokeMapMethod<Object?, Object?>('facts');
 
+Future<Map<String, String>?> _installedApps(List<String> packages) =>
+    _postureChannel.invokeMapMethod<String, String>('installedApps', {
+      'packages': packages,
+    });
+
+/// Evaluates custom posture checks on mobile. Only Android `APPLICATION` checks
+/// (declared in `AndroidManifest.xml` `<queries>`) are supported; iOS and all
+/// other condition kinds return [PostureCheckOutcome.unknown].
+List<PostureCustomCheckResult> evaluateMobileCustomChecks({
+  required PostureOs os,
+  required List<PostureCustomCheck> checks,
+  Map<String, String>? installedApps,
+}) {
+  if (checks.isEmpty) return const [];
+  return checks.map((check) {
+    if (os != PostureOs.android ||
+        check.kind != PostureCustomCheckKind.application ||
+        installedApps == null) {
+      return PostureCustomCheckResult(
+        id: check.id,
+        outcome: PostureCheckOutcome.unknown,
+      );
+    }
+    final pkg = (check.name ?? '').trim();
+    if (pkg.isEmpty) {
+      return PostureCustomCheckResult(
+        id: check.id,
+        outcome: PostureCheckOutcome.unknown,
+      );
+    }
+    final actualVer = installedApps[pkg];
+    if (actualVer == null) {
+      return PostureCustomCheckResult(
+        id: check.id,
+        outcome: PostureCheckOutcome.falseOutcome,
+      );
+    }
+    final minVer = check.minVersion?.trim();
+    if (minVer != null && minVer.isNotEmpty) {
+      final ok = dottedVersionAtLeast(actualVer, minVer);
+      if (ok == null) {
+        return PostureCustomCheckResult(
+          id: check.id,
+          outcome: PostureCheckOutcome.unknown,
+        );
+      }
+      return PostureCustomCheckResult(
+        id: check.id,
+        outcome: ok
+            ? PostureCheckOutcome.trueOutcome
+            : PostureCheckOutcome.falseOutcome,
+        matchedDetail: ok && actualVer.isNotEmpty ? actualVer : null,
+      );
+    }
+    return PostureCustomCheckResult(
+      id: check.id,
+      outcome: PostureCheckOutcome.trueOutcome,
+      matchedDetail: actualVer.isNotEmpty ? actualVer : pkg,
+    );
+  }).toList();
+}
+
 bool? _bool(Map<Object?, Object?>? map, String key) {
   final value = map?[key];
   return value is bool ? value : null;
@@ -44,6 +106,7 @@ bool? _bool(Map<Object?, Object?>? map, String key) {
 Future<DevicePostureFacts> collectPostureFacts({
   ClientIdentitySource? identity,
   DateTime Function() now = DateTime.now,
+  PostureProbeConfig? probes,
 }) async {
   final source = identity ?? clientIdentity;
   final resolved = await _bounded(source.get, 'identity');
@@ -64,6 +127,13 @@ Future<DevicePostureFacts> collectPostureFacts({
   bool? managed;
   bool? developerOptions;
   bool? adb;
+  Map<String, String>? installedApps;
+  final requestedPackages = (probes?.customChecks ?? const [])
+      .where((c) => c.kind == PostureCustomCheckKind.application)
+      .map((c) => (c.name ?? '').trim())
+      .where((pkg) => pkg.isNotEmpty)
+      .toSet()
+      .toList();
   if (os == PostureOs.android) {
     final android = await _bounded(_androidFacts, 'android');
     final status = android?['encryptionStatus'];
@@ -72,10 +142,22 @@ Future<DevicePostureFacts> collectPostureFacts({
     managed = _bool(android, 'managed');
     developerOptions = _bool(android, 'developerOptions');
     adb = _bool(android, 'adb');
+    if (requestedPackages.isNotEmpty) {
+      installedApps = await _bounded(
+        () => _installedApps(requestedPackages),
+        'installedApps',
+      );
+    }
   } else if (os == PostureOs.ios) {
     deviceSecure = await _bounded(_iosPasscodeSet, 'passcode');
     managed = _bool(await _bounded(_iosFacts, 'ios'), 'managedAppConfig');
   }
+
+  final customResults = evaluateMobileCustomChecks(
+    os: os,
+    checks: probes?.customChecks ?? const [],
+    installedApps: installedApps,
+  );
 
   return buildPostureFacts(
     PostureProbes(
@@ -88,6 +170,7 @@ Future<DevicePostureFacts> collectPostureFacts({
       managed: managed,
       developerOptions: developerOptions,
       adb: adb,
+      customCheckResults: customResults,
     ),
     now(),
   );

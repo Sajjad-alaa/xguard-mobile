@@ -315,6 +315,7 @@ class TunnelService {
           ),
           transport: proxyApi,
           collect: collectPostureFacts,
+          collectWithProbes: (probes) => collectPostureFacts(probes: probes),
           hwKey: hardwareKeyClient,
         ),
       );

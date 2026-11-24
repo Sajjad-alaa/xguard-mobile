@@ -69,5 +69,27 @@
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <!-- XGuard Stage 2: declared packages for Android 11+ custom Application checks. -->
+        <package android:name="com.microsoft.scmx" />
+        <package android:name="com.microsoft.windowsintune.companyportal" />
+        <package android:name="com.crowdstrike.falcon" />
+        <package android:name="com.sentinelone.mobile" />
+        <package android:name="com.bitdefender.security" />
+        <package android:name="com.bitdefender.gravityzone" />
+        <package android:name="com.trendmicro.tmmspersonal" />
+        <package android:name="com.trendmicro.mobile.agent" />
+        <package android:name="com.sophos.smsec" />
+        <package android:name="com.eset.ems2.gp" />
+        <package android:name="com.kms.free" />
+        <package android:name="com.wsandroid.suite" />
+        <package android:name="com.symantec.mobilesecurity" />
+        <package android:name="com.paloaltonetworks.cortex" />
+        <package android:name="com.cisco.secureclient" />
+        <package android:name="com.fortinet.forticlient" />
+        <package android:name="com.checkpoint.capsule.protect" />
+        <package android:name="org.malwarebytes.antimalware" />
+        <package android:name="com.jamf.trust" />
+        <package android:name="com.okta.android.auth" />
+        <package android:name="com.google.android.apps.authenticator2" />
     </queries>
 </manifest>

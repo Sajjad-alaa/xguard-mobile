@@ -436,4 +436,71 @@ void main() {
     );
     expect(adapter.requests.length, requests);
   });
+
+  test('PostureChallenge parses probes and forwards updated probes to collectWithProbes', () async {
+    final adapter = _RecordingAdapter();
+    final dio = Dio()..httpClientAdapter = adapter;
+    final api = ProxyApi.forTesting(dio);
+    final edgeTarget = PostureMonitorTarget(
+      proxyUrl: Uri.parse('https://edge.example.com/base'),
+      locationId: 3,
+      locationName: 'Office',
+      pubkey: 'device-public-key',
+      token: 'polling-token',
+    );
+    adapter.responseBody = {
+      'nonce': 'n' * 64,
+      'interval_secs': 300,
+      'jitter_percent': 10,
+      'full_report_period_secs': 900,
+      'full_report_required': false,
+      'expires_in_secs': 600,
+      'last_sequence': 0,
+      'probes': {
+        'custom_checks': [
+          {
+            'id': 'cc_bd',
+            'kind': 7,
+            'label': 'Bitdefender',
+            'name': 'com.bitdefender.security',
+            'min_version': '3.0',
+          },
+        ],
+      },
+    };
+    final parsed = await api.postureChallenge(edgeTarget);
+    expect(parsed.probes, isNotNull);
+    expect(parsed.probes!.customChecks.single.id, 'cc_bd');
+    expect(parsed.probes!.customChecks.single.kind, PostureCustomCheckKind.application);
+
+    final seenProbes = <PostureProbeConfig?>[];
+    final challenge = PostureChallenge(
+      nonce: 'n' * 64,
+      intervalSecs: 0,
+      jitterPercent: 0,
+      fullReportRequired: true,
+      probes: parsed.probes,
+    );
+    final monitor = PostureMonitor(
+      target: edgeTarget,
+      transport: _FakeTransport([
+        () => challenge,
+        () => const PostureReportResult(
+              status: PostureReportStatus.compliant,
+              failedChecks: [],
+              digest: 'dig-1',
+              sessionEnded: true,
+            ),
+      ]),
+      collect: _facts,
+      collectWithProbes: (probes) async {
+        seenProbes.add(probes);
+        return _facts();
+      },
+      retryDelay: Duration.zero,
+      random: Random(1),
+    );
+    await monitor.run();
+    expect(seenProbes.single?.customChecks.single.id, 'cc_bd');
+  });
 }

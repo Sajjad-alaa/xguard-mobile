@@ -370,4 +370,76 @@ void main() {
     expect(transport.lastSig, isNotEmpty);
     expect(platform.seenPayloads.single, startsWith('xguard-posture-report-v1\n9\nwg-pub\nnonce-abc\n1\n'));
   });
+
+  test('canonicalFactsDigest encodes revision 4 custom checks, catalog, and Windows AV fields deterministically', () {
+    const base = DevicePostureFacts(
+      os: PostureOs.android,
+      osVersion: '15',
+      clientVersion: '2.4.0',
+      diskEncrypted: true,
+      collectedAt: 1790000000,
+      factsRevision: 4,
+    );
+    const withRev4 = DevicePostureFacts(
+      os: PostureOs.android,
+      osVersion: '15',
+      clientVersion: '2.4.0',
+      diskEncrypted: true,
+      collectedAt: 1790000000,
+      factsRevision: 4,
+      edrAgents: [
+        PostureEdrAgent(
+          id: 'crowdstrike_falcon',
+          running: true,
+          vendorSigned: true,
+          signer: 'CrowdStrike, Inc.',
+        ),
+      ],
+      customCheckResults: [
+        PostureCustomCheckResult(
+          id: 'cc_bd',
+          outcome: PostureCheckOutcome.trueOutcome,
+          matchedDetail: '3.5.1',
+        ),
+      ],
+      windowsAvProducts: [
+        PostureWindowsAvStatus(
+          productName: 'Microsoft Defender',
+          productState: 397568,
+          enabled: true,
+          definitionsUpToDate: true,
+          realtimeProtectionEnabled: true,
+          signatureAgeDays: 1,
+        ),
+      ],
+      catalogVersion: '2026.11.1',
+      avSignatureAgeDays: 1,
+    );
+    const withOtherCatalog = DevicePostureFacts(
+      os: PostureOs.android,
+      osVersion: '15',
+      clientVersion: '2.4.0',
+      diskEncrypted: true,
+      collectedAt: 1790000000,
+      factsRevision: 4,
+      catalogVersion: '2026.12.0',
+    );
+    const withOtherSigAge = DevicePostureFacts(
+      os: PostureOs.android,
+      osVersion: '15',
+      clientVersion: '2.4.0',
+      diskEncrypted: true,
+      collectedAt: 1790000000,
+      factsRevision: 4,
+      avSignatureAgeDays: 7,
+    );
+
+    final baseDigest = canonicalFactsDigest(base);
+    final rev4Digest = canonicalFactsDigest(withRev4);
+    expect(rev4Digest.length, 64);
+    expect(rev4Digest, canonicalFactsDigest(withRev4));
+    expect(rev4Digest, isNot(baseDigest));
+    expect(canonicalFactsDigest(withOtherCatalog), isNot(baseDigest));
+    expect(canonicalFactsDigest(withOtherSigAge), isNot(baseDigest));
+  });
 }

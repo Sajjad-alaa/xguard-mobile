@@ -56,6 +56,7 @@ class PostureChallenge {
   final bool fullReportRequired;
   final int expiresInSecs;
   final int lastSequence;
+  final PostureProbeConfig? probes;
 
   const PostureChallenge({
     required this.nonce,
@@ -65,6 +66,7 @@ class PostureChallenge {
     this.fullReportRequired = false,
     this.expiresInSecs = 0,
     this.lastSequence = 0,
+    this.probes,
   });
 
   static PostureChallenge? fromJson(Object? json) {
@@ -79,6 +81,7 @@ class PostureChallenge {
       fullReportRequired: _bool(json['full_report_required']),
       expiresInSecs: _int(json['expires_in_secs']),
       lastSequence: _int(json['last_sequence']),
+      probes: PostureProbeConfig.fromJson(json['probes']),
     );
   }
 }
@@ -225,6 +228,8 @@ class PostureMonitor {
   final PostureMonitorTarget target;
   final PostureReportTransport transport;
   final Future<DevicePostureFacts> Function() collect;
+  final Future<DevicePostureFacts> Function(PostureProbeConfig? probes)?
+  collectWithProbes;
 
   /// Sent with every report; empty uses the version in the collected facts.
   final String clientVersion;
@@ -240,6 +245,7 @@ class PostureMonitor {
     required this.target,
     required this.transport,
     required this.collect,
+    this.collectWithProbes,
     this.clientVersion = '',
     this.retryDelay = const Duration(seconds: 30),
     this.hwKey,
@@ -285,6 +291,7 @@ class PostureMonitor {
     var sendNow = false;
     var retry = false;
     var refusals = 0;
+    PostureProbeConfig? currentProbes;
     while (true) {
       if (isCancelled) return _stop('stopped');
       var current = challenge;
@@ -294,6 +301,7 @@ class PostureMonitor {
           current = await transport.postureChallenge(target);
           refusals = 0;
           sequence = max(sequence, current.lastSequence);
+          if (current.probes case final p?) currentProbes = p;
         } on PostureEdgeException catch (e) {
           if (e.unreachable) {
             _set(
@@ -326,7 +334,10 @@ class PostureMonitor {
                 : jittered(bounded, current.jitterPercent, _random));
       if (!await _sleep(wait)) return _stop('stopped');
 
-      final facts = await collect();
+      if (current.probes case final p?) currentProbes = p;
+      final facts = await (collectWithProbes != null
+          ? collectWithProbes!(currentProbes)
+          : collect());
       final local = localFactsDigest(facts);
       final fullPeriod = Duration(seconds: current.fullReportPeriodSecs);
       final full =
