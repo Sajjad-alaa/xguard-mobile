@@ -27,9 +27,10 @@ class MainActivity : FlutterFragmentActivity() {
         private const val MAX_SIGNING_PAYLOAD_LEN = 4096
         private val ALLOWED_SIGNING_PREFIXES = listOf(
             "xguard-hwkey-register-v1\n",
+            "xguard-hwkey-rotate-v1\n",
             "xguard-posture-report-v1\n",
-            "xguard-posture-connect-v1\n",
-            "xguard-mfa-start-v1\n",
+            "xguard-posture-connect-v2\n",
+            "xguard-mfa-start-v2\n",
         )
     }
 
@@ -48,14 +49,27 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "local.xguard.mobile/hwkey")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "ensureKey" -> {
+                    "keyInfo" -> {
                         val instanceId = call.argument<String>("instanceId")
-                        val challenge = call.argument<String>("attestationChallenge")
                         if (instanceId.isNullOrBlank()) {
                             result.error("INVALID_ARGS", "instanceId is required", null)
                             return@setMethodCallHandler
                         }
-                        runCatching { ensureHardwareKey(instanceId, challenge) }
+                        runCatching { hardwareKeyInfo(instanceId) }
+                            .onSuccess { result.success(it) }
+                            .onFailure {
+                                result.error("HWKEY_ERROR", it.message ?: "keyInfo failed", null)
+                            }
+                    }
+                    "ensureKey" -> {
+                        val instanceId = call.argument<String>("instanceId")
+                        val challenge = call.argument<String>("attestationChallenge")
+                        val forceNew = call.argument<Boolean>("forceNew") ?: false
+                        if (instanceId.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "instanceId is required", null)
+                            return@setMethodCallHandler
+                        }
+                        runCatching { ensureHardwareKey(instanceId, challenge, forceNew) }
                             .onSuccess { result.success(it) }
                             .onFailure {
                                 result.error("HWKEY_ERROR", it.message ?: "ensureKey failed", null)
@@ -100,26 +114,17 @@ class MainActivity : FlutterFragmentActivity() {
         return "xguard_hwkey_$hex"
     }
 
-    private fun ensureHardwareKey(
-        instanceId: String,
-        attestationChallenge: String?,
+    private fun buildKeyMap(
+        ks: KeyStore,
+        alias: String,
+        strongBoxAttempted: Boolean?,
     ): Map<String, Any?> {
-        val alias = keyAlias(instanceId)
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        var usedStrongBoxFallback = false
-        if (!ks.containsAlias(alias)) {
-            usedStrongBoxFallback = !generateEcKey(alias, attestationChallenge, preferStrongBox = true)
-            if (usedStrongBoxFallback) {
-                generateEcKey(alias, attestationChallenge, preferStrongBox = false)
-            }
-            ks.load(null)
-        }
         val entry = ks.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
             ?: error("AndroidKeyStore entry missing for alias $alias")
         val chain = ks.getCertificateChain(alias)
             ?: arrayOf(ks.getCertificate(alias) ?: error("Missing certificate for $alias"))
         val spkiDer = chain[0].publicKey.encoded
-        val backing = detectBacking(entry.privateKey, !usedStrongBoxFallback)
+        val backing = detectBacking(entry.privateKey, strongBoxAttempted == true)
         val out = mutableMapOf<String, Any?>(
             "publicKeySpkiB64" to Base64.encodeToString(spkiDer, Base64.NO_WRAP),
             "backing" to backing,
@@ -131,6 +136,36 @@ class MainActivity : FlutterFragmentActivity() {
             )
         }
         return out
+    }
+
+    private fun hardwareKeyInfo(instanceId: String): Map<String, Any?>? {
+        val alias = keyAlias(instanceId)
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (!ks.containsAlias(alias)) return null
+        return buildKeyMap(ks, alias, strongBoxAttempted = null)
+    }
+
+    private fun ensureHardwareKey(
+        instanceId: String,
+        attestationChallenge: String?,
+        forceNew: Boolean = false,
+    ): Map<String, Any?> {
+        val alias = keyAlias(instanceId)
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (forceNew && ks.containsAlias(alias)) {
+            ks.deleteEntry(alias)
+            ks.load(null)
+        }
+        var strongBoxAttempted: Boolean? = null
+        if (!ks.containsAlias(alias)) {
+            val usedFallback = !generateEcKey(alias, attestationChallenge, preferStrongBox = true)
+            if (usedFallback) {
+                generateEcKey(alias, attestationChallenge, preferStrongBox = false)
+            }
+            strongBoxAttempted = !usedFallback
+            ks.load(null)
+        }
+        return buildKeyMap(ks, alias, strongBoxAttempted)
     }
 
     private fun generateEcKey(
@@ -189,8 +224,7 @@ class MainActivity : FlutterFragmentActivity() {
         val alias = keyAlias(instanceId)
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         if (!ks.containsAlias(alias)) {
-            ensureHardwareKey(instanceId, null)
-            ks.load(null)
+            error("Hardware key missing")
         }
         val entry = ks.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
             ?: error("Hardware key entry missing")

@@ -134,27 +134,29 @@ class TunnelService {
           posture: posture,
           signStart: () async {
             final token = await instance.pollingToken();
-            if (token != null) {
-              await hardwareKeyClient.ensureRegistered(
-                proxyUrl: Uri.parse(instance.proxyUrl),
+            if (token == null) return null;
+            final proxyUrl = Uri.parse(instance.proxyUrl);
+            await hardwareKeyClient.ensureRegistered(
+              proxyUrl: proxyUrl,
+              instanceUuid: instance.uuid,
+              devicePubkey: payload.devicePublicKey,
+              token: token,
+              requestChallenge: proxyApi.deviceKeyChallenge,
+              registerKey: proxyApi.deviceKeyRegister,
+              requestSignChallenge: proxyApi.deviceSignChallenge,
+              rotateKey: proxyApi.deviceKeyRotate,
+            );
+            final digest = posture == null ? '' : canonicalFactsDigest(posture);
+            try {
+              return await hardwareKeyClient.signStart(
+                proxyUrl: proxyUrl,
                 instanceUuid: instance.uuid,
                 devicePubkey: payload.devicePublicKey,
                 token: token,
-                requestChallenge: proxyApi.deviceKeyChallenge,
-                registerKey: proxyApi.deviceKeyRegister,
-              );
-            }
-            final digest = posture == null ? '' : canonicalFactsDigest(posture);
-            try {
-              return await hardwareKeyClient.signConnectOrMfa(
-                instance.uuid,
-                (ts, nonce) => hwMfaStartMessage(
-                  payload.networkId,
-                  payload.devicePublicKey,
-                  ts,
-                  nonce,
-                  digest,
-                ),
+                locationId: payload.networkId,
+                purpose: HwSignPurpose.mfaStart,
+                factsDigest: digest,
+                requestSignChallenge: proxyApi.deviceSignChallenge,
               );
             } catch (_) {
               return null;
@@ -350,19 +352,21 @@ class TunnelService {
         token: token,
         requestChallenge: clientApi.deviceKeyChallenge,
         registerKey: clientApi.deviceKeyRegister,
+        requestSignChallenge: clientApi.deviceSignChallenge,
+        rotateKey: clientApi.deviceKeyRotate,
       );
       final digest = canonicalFactsDigest(facts);
       HardwareKeySignature? hwSig;
       try {
-        hwSig = await hardwareKeyClient.signConnectOrMfa(
-          instance.uuid,
-          (ts, nonce) => hwConnectMessage(
-            payload.networkId,
-            payload.devicePublicKey,
-            ts,
-            nonce,
-            digest,
-          ),
+        hwSig = await hardwareKeyClient.signStart(
+          proxyUrl: proxyUrl,
+          instanceUuid: instance.uuid,
+          devicePubkey: payload.devicePublicKey,
+          token: token,
+          locationId: payload.networkId,
+          purpose: HwSignPurpose.postureConnect,
+          factsDigest: digest,
+          requestSignChallenge: clientApi.deviceSignChallenge,
         );
       } catch (_) {}
       final key = await clientApi.postureConnect(

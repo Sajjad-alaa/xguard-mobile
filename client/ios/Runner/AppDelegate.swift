@@ -6,9 +6,10 @@ import flutter_local_notifications
 private let hwKeyMaxPayloadBytes = 4096
 private let hwKeyAllowedPrefixes = [
   "xguard-hwkey-register-v1\n",
+  "xguard-hwkey-rotate-v1\n",
   "xguard-posture-report-v1\n",
-  "xguard-posture-connect-v1\n",
-  "xguard-mfa-start-v1\n",
+  "xguard-posture-connect-v2\n",
+  "xguard-mfa-start-v2\n",
 ]
 private let p256SpkiHeader: [UInt8] = [
   0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
@@ -66,9 +67,12 @@ private let p256SpkiHeader: [UInt8] = [
           return
         }
         switch call.method {
+        case "keyInfo":
+          result(self.hardwareKeyInfo(instanceId: instanceId))
         case "ensureKey":
+          let forceNew = (args?["forceNew"] as? Bool) ?? false
           do {
-            result(try self.ensureHardwareKey(instanceId: instanceId))
+            result(try self.ensureHardwareKey(instanceId: instanceId, forceNew: forceNew))
           } catch {
             result(FlutterError(code: "HWKEY_ERROR", message: error.localizedDescription, details: nil))
           }
@@ -158,18 +162,16 @@ private let p256SpkiHeader: [UInt8] = [
     return key
   }
 
-  private func ensureHardwareKey(instanceId: String) throws -> [String: Any] {
-    let tag = keyTag(instanceId: instanceId)
-    let (privKey, backing): (SecKey, String)
-    if let existing = lookupKey(tag: tag) {
-      (privKey, backing) = existing
-    } else if let seKey = try? generateKey(tag: tag, useSecureEnclave: true) {
-      (privKey, backing) = (seKey, "secure_enclave")
-    } else {
-      let softKey = try generateKey(tag: tag, useSecureEnclave: false)
-      (privKey, backing) = (softKey, "software")
-    }
+  private func deleteKey(tag: Data) {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassKey,
+      kSecAttrApplicationTag as String: tag,
+      kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+    ]
+    SecItemDelete(query as CFDictionary)
+  }
 
+  private func exportPublicKeyMap(privKey: SecKey, backing: String) throws -> [String: Any] {
     guard let pubKey = SecKeyCopyPublicKey(privKey) else {
       throw NSError(domain: "XGuardHwKey", code: -2, userInfo: [NSLocalizedDescriptionKey: "No public key"])
     }
@@ -189,18 +191,35 @@ private let p256SpkiHeader: [UInt8] = [
     ]
   }
 
+  private func hardwareKeyInfo(instanceId: String) -> [String: Any]? {
+    let tag = keyTag(instanceId: instanceId)
+    guard let (privKey, backing) = lookupKey(tag: tag) else { return nil }
+    return try? exportPublicKeyMap(privKey: privKey, backing: backing)
+  }
+
+  private func ensureHardwareKey(instanceId: String, forceNew: Bool = false) throws -> [String: Any] {
+    let tag = keyTag(instanceId: instanceId)
+    if forceNew {
+      deleteKey(tag: tag)
+    }
+    let (privKey, backing): (SecKey, String)
+    if let existing = lookupKey(tag: tag) {
+      (privKey, backing) = existing
+    } else if let seKey = try? generateKey(tag: tag, useSecureEnclave: true) {
+      (privKey, backing) = (seKey, "secure_enclave")
+    } else {
+      let softKey = try generateKey(tag: tag, useSecureEnclave: false)
+      (privKey, backing) = (softKey, "software")
+    }
+    return try exportPublicKeyMap(privKey: privKey, backing: backing)
+  }
+
   private func signWithHardwareKey(instanceId: String, payload: Data) throws -> String {
     let tag = keyTag(instanceId: instanceId)
-    let privKey: SecKey
-    if let existing = lookupKey(tag: tag) {
-      privKey = existing.0
-    } else {
-      _ = try ensureHardwareKey(instanceId: instanceId)
-      guard let created = lookupKey(tag: tag) else {
-        throw NSError(domain: "XGuardHwKey", code: -4, userInfo: [NSLocalizedDescriptionKey: "Key missing"])
-      }
-      privKey = created.0
+    guard let existing = lookupKey(tag: tag) else {
+      throw NSError(domain: "XGuardHwKey", code: -4, userInfo: [NSLocalizedDescriptionKey: "Hardware key missing"])
     }
+    let privKey = existing.0
     var signErr: Unmanaged<CFError>?
     guard let sig = SecKeyCreateSignature(
       privKey,

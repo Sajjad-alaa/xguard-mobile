@@ -445,17 +445,75 @@ class ProxyApi implements PostureReportTransport {
       'key',
       'challenge',
     ]);
-    final response = await _dio.postUri(
-      endpoint,
-      data: {'pubkey': pubkey, 'token': token},
-      options: Options(followRedirects: false, maxRedirects: 0),
-    );
+    final Response<dynamic> response;
+    try {
+      response = await _dio.postUri(
+        endpoint,
+        data: {'pubkey': pubkey, 'token': token},
+        options: Options(followRedirects: false, maxRedirects: 0),
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 409) {
+        throw const HardwareKeyConflictException();
+      }
+      rethrow;
+    }
     final data = response.data;
     final nonce = data is Map ? data['nonce'] : null;
     if (nonce is! String || nonce.isEmpty) {
       throw const FormatException('Invalid hardware key challenge response');
     }
     return nonce;
+  }
+
+  /// Wave B: requests a single-use nonce Core binds to this device, [purpose]
+  /// and [locationId], to sign a posture connect, MFA start or key rotation.
+  Future<String> deviceSignChallenge(
+    Uri url, {
+    required String pubkey,
+    required String token,
+    required int locationId,
+    required HwSignPurpose purpose,
+  }) async {
+    final endpoint = validatedProxyUri(url, [
+      ...posturePathSegments,
+      'key',
+      'sign-challenge',
+    ]);
+    final response = await _dio.postUri(
+      endpoint,
+      data: {
+        'pubkey': pubkey,
+        'token': token,
+        'location_id': locationId,
+        'purpose': purpose.wire,
+      },
+      options: Options(followRedirects: false, maxRedirects: 0),
+    );
+    final data = response.data;
+    final nonce = data is Map ? data['nonce'] : null;
+    if (nonce is! String || !isServerNonce(nonce)) {
+      throw const FormatException('Invalid signing challenge response');
+    }
+    return nonce;
+  }
+
+  /// Wave B: replaces (or, to the same key, confirms) the registered key with
+  /// a signature by the old key.
+  Future<String?> deviceKeyRotate(Uri url, Map<String, dynamic> body) async {
+    final endpoint = validatedProxyUri(url, [
+      ...posturePathSegments,
+      'key',
+      'rotate',
+    ]);
+    final response = await _dio.postUri(
+      endpoint,
+      data: body,
+      options: Options(followRedirects: false, maxRedirects: 0),
+    );
+    final data = response.data;
+    final fp = data is Map ? data['fingerprint'] : null;
+    return fp is String ? fp : null;
   }
 
   /// Wave B: registers a hardware-bound P-256 public key for this device.
