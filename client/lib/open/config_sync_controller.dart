@@ -65,6 +65,8 @@ final configSyncServiceProvider = Provider<ConfigSyncService>((ref) {
       token: token,
       requestChallenge: proxyApi.deviceKeyChallenge,
       registerKey: proxyApi.deviceKeyRegister,
+      requestSignChallenge: proxyApi.deviceSignChallenge,
+      rotateKey: proxyApi.deviceKeyRotate,
     ),
   );
   ref.onDispose(service.dispose);

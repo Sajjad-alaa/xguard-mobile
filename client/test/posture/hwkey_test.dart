@@ -11,23 +11,43 @@ import 'package:mobile/data/proxy/mfa_flow.dart';
 
 class _FakeHwKeyPlatform implements HardwareKeyPlatform {
   final HardwareKeyBacking backing;
-  final Uint8List spkiDer;
   final List<String> seenPayloads = [];
   int ensureCalls = 0;
+  int keyGeneration = 0;
+  bool hasKey = false;
+  Uint8List spkiDer;
 
   _FakeHwKeyPlatform({this.backing = HardwareKeyBacking.strongbox})
-    : spkiDer = Uint8List.fromList([
-        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
-        0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03,
-        0x42, 0x00, 0x04, ...List<int>.filled(64, 0x11),
-      ]);
+    : spkiDer = _makeSpki(0x11);
+
+  static Uint8List _makeSpki(int fill) => Uint8List.fromList([
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03,
+    0x42, 0x00, 0x04, ...List<int>.filled(64, fill),
+  ]);
+
+  @override
+  Future<HardwareKeyPublic?> keyInfo(String instanceId) async {
+    if (!hasKey) return null;
+    return HardwareKeyPublic(
+      spkiDer: spkiDer,
+      publicKeySpkiB64: base64Encode(spkiDer),
+      backing: backing,
+    );
+  }
 
   @override
   Future<HardwareKeyPublic> ensureKey(
     String instanceId, {
     String? attestationChallenge,
+    bool forceNew = false,
   }) async {
     ensureCalls++;
+    if (forceNew || !hasKey) {
+      keyGeneration++;
+      spkiDer = _makeSpki(0x10 + keyGeneration);
+      hasKey = true;
+    }
     return HardwareKeyPublic(
       spkiDer: spkiDer,
       publicKeySpkiB64: base64Encode(spkiDer),
@@ -43,6 +63,7 @@ class _FakeHwKeyPlatform implements HardwareKeyPlatform {
 
   @override
   Future<String> sign(String instanceId, Uint8List payload) async {
+    if (!hasKey) throw StateError('Hardware key missing');
     seenPayloads.add(utf8.decode(payload));
     return base64Encode(utf8.encode('sig:${seenPayloads.length}'));
   }
@@ -126,12 +147,24 @@ void main() {
       'xguard-posture-report-v1\n3\nwg-pub\nn-2\n7\ndig-2',
     );
     expect(
-      utf8.decode(hwConnectMessage(4, 'wg-pub', 1700000000, 'n-3', 'dig-3')),
-      'xguard-posture-connect-v1\n4\nwg-pub\n1700000000\nn-3\ndig-3',
+      utf8.decode(hwConnectMessage(4, 'wg-pub', 'n-3', 'dig-3')),
+      'xguard-posture-connect-v2\n4\nwg-pub\nn-3\ndig-3',
     );
     expect(
-      utf8.decode(hwMfaStartMessage(5, 'wg-pub', 1700000001, 'n-4', '')),
-      'xguard-mfa-start-v1\n5\nwg-pub\n1700000001\nn-4\n',
+      utf8.decode(hwMfaStartMessage(5, 'wg-pub', 'n-4', '')),
+      'xguard-mfa-start-v2\n5\nwg-pub\nn-4\n',
+    );
+    expect(
+      utf8.decode(
+        hwRotateMessage(
+          'wg-pub',
+          'n-5',
+          'old-fp',
+          'new-fp',
+          HardwareKeyBacking.tpm,
+        ),
+      ),
+      'xguard-hwkey-rotate-v1\nwg-pub\nn-5\nold-fp\nnew-fp\ntpm',
     );
   });
 
@@ -147,6 +180,17 @@ void main() {
       throwsArgumentError,
     );
 
+    // signPayload never creates a missing key.
+    await expectLater(
+      client.signPayload(
+        'inst-1',
+        hwReportMessage(1, 'pk', 'nonce', 1, 'digest'),
+      ),
+      throwsStateError,
+    );
+    expect(platform.ensureCalls, 0);
+
+    await platform.ensureKey('inst-1');
     final signed = await client.signPayload(
       'inst-1',
       hwReportMessage(1, 'pk', 'nonce', 1, 'digest'),
@@ -155,11 +199,14 @@ void main() {
     expect(platform.seenPayloads, ['xguard-posture-report-v1\n1\npk\nnonce\n1\ndigest']);
   });
 
-  test('ensureRegistered challenges, signs proof with backing, registers, and caches', () async {
+  test('ensureRegistered challenges, creates fresh key, signs proof, and caches', () async {
     final platform = _FakeHwKeyPlatform(backing: HardwareKeyBacking.tee);
     final client = HardwareKeyClient(platform: platform);
     Map<String, dynamic>? registeredBody;
     var challengeCalls = 0;
+
+    final nonce1 = 'a' * 64;
+    final connNonce = 'b' * 64;
 
     final fp1 = await client.ensureRegistered(
       proxyUrl: Uri.parse('https://edge.example.com'),
@@ -170,7 +217,7 @@ void main() {
         challengeCalls++;
         expect(pubkey, 'wg-pub');
         expect(token, 'poll-tok');
-        return 'srv-nonce-1';
+        return nonce1;
       },
       registerKey: (url, body) async {
         registeredBody = body;
@@ -180,7 +227,8 @@ void main() {
 
     expect(fp1, spkiFingerprint(platform.spkiDer));
     expect(challengeCalls, 1);
-    expect(registeredBody?['nonce'], 'srv-nonce-1');
+    expect(platform.ensureCalls, 1);
+    expect(registeredBody?['nonce'], nonce1);
     expect(registeredBody?['backing'], HardwareKeyBacking.tee.wire);
     expect(registeredBody?['attestation']['format'], 'android_key_attestation');
     expect(platform.seenPayloads.single, contains('\ntee\n'));
@@ -199,6 +247,62 @@ void main() {
     );
     expect(fp2, fp1);
     expect(challengeCalls, 1);
+
+    // signStart signs connect and MFA start using server-issued challenges.
+    final connectSig = await client.signStart(
+      proxyUrl: Uri.parse('https://edge.example.com'),
+      instanceUuid: 'inst-uuid-1',
+      devicePubkey: 'wg-pub',
+      token: 'poll-tok',
+      locationId: 7,
+      purpose: HwSignPurpose.postureConnect,
+      factsDigest: 'dig-7',
+      requestSignChallenge: (url, {required pubkey, required token, required locationId, required purpose}) async {
+        expect(locationId, 7);
+        expect(purpose, HwSignPurpose.postureConnect);
+        return connNonce;
+      },
+    );
+    expect(connectSig?.keyFingerprint, fp1);
+    expect(connectSig?.nonce, connNonce);
+    expect(
+      platform.seenPayloads.last,
+      'xguard-posture-connect-v2\n7\nwg-pub\n$connNonce\ndig-7',
+    );
+  });
+
+  test('ensureRegistered confirms existing key via self-rotation on 409 conflict', () async {
+    final platform = _FakeHwKeyPlatform(backing: HardwareKeyBacking.secureEnclave);
+    await platform.ensureKey('inst-conflict');
+    final expectedFp = spkiFingerprint(platform.spkiDer);
+    final client = HardwareKeyClient(platform: platform);
+    final rotNonce = 'c' * 64;
+    Map<String, dynamic>? rotateBody;
+
+    final fp = await client.ensureRegistered(
+      proxyUrl: Uri.parse('https://edge.example.com'),
+      instanceUuid: 'inst-conflict',
+      devicePubkey: 'wg-pub',
+      token: 'poll-tok',
+      requestChallenge: (_, {required pubkey, required token}) async {
+        throw const HardwareKeyConflictException();
+      },
+      registerKey: (_, _) async => null,
+      requestSignChallenge: (_, {required pubkey, required token, required locationId, required purpose}) async {
+        expect(locationId, 0);
+        expect(purpose, HwSignPurpose.keyRotate);
+        return rotNonce;
+      },
+      rotateKey: (_, body) async {
+        rotateBody = body;
+        return expectedFp;
+      },
+    );
+
+    expect(fp, expectedFp);
+    expect(rotateBody?['nonce'], rotNonce);
+    expect(rotateBody?['old_key_signature'], isNotEmpty);
+    expect(rotateBody?['proof_signature'], isNotEmpty);
   });
 
   test('MFA start requests omit hardware_signature when null and include it when set', () {
@@ -239,6 +343,7 @@ void main() {
 
   test('PostureMonitor attaches hardwareKeySignature and fingerprint when configured', () async {
     final platform = _FakeHwKeyPlatform();
+    await platform.ensureKey('inst-mon');
     final hwKey = HardwareKeyClient(platform: platform);
     final transport = _FakeReportTransport();
     final monitor = PostureMonitor(
