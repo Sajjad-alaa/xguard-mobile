@@ -8,6 +8,7 @@ import 'package:mobile/data/mfa/mfa_transport.dart';
 import 'package:mobile/data/mfa/mfa_plan.dart';
 import 'package:mobile/data/plugin/plugin.dart';
 import 'package:mobile/data/posture/collect.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/monitor.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/data/proxy/config.dart';
@@ -131,6 +132,34 @@ class TunnelService {
           devicePubkey: payload.devicePublicKey,
           networkId: payload.networkId,
           posture: posture,
+          signStart: () async {
+            final token = await instance.pollingToken();
+            if (token != null) {
+              await hardwareKeyClient.ensureRegistered(
+                proxyUrl: Uri.parse(instance.proxyUrl),
+                instanceUuid: instance.uuid,
+                devicePubkey: payload.devicePublicKey,
+                token: token,
+                requestChallenge: proxyApi.deviceKeyChallenge,
+                registerKey: proxyApi.deviceKeyRegister,
+              );
+            }
+            final digest = posture == null ? '' : canonicalFactsDigest(posture);
+            try {
+              return await hardwareKeyClient.signConnectOrMfa(
+                instance.uuid,
+                (ts, nonce) => hwMfaStartMessage(
+                  payload.networkId,
+                  payload.devicePublicKey,
+                  ts,
+                  nonce,
+                  digest,
+                ),
+              );
+            } catch (_) {
+              return null;
+            }
+          },
           refreshPlan: instance.mfaContract == MfaContract.multiStep
               ? () async {
                   final retry = await _refreshMfaPlan(
@@ -275,6 +304,7 @@ class TunnelService {
       postureMonitors.start(
         PostureMonitor(
           target: PostureMonitorTarget(
+            instanceId: instance.uuid,
             proxyUrl: Uri.parse(instance.proxyUrl),
             locationId: payload.networkId,
             locationName: location.name,
@@ -283,6 +313,7 @@ class TunnelService {
           ),
           transport: proxyApi,
           collect: collectPostureFacts,
+          hwKey: hardwareKeyClient,
         ),
       );
     } catch (e) {
@@ -310,12 +341,37 @@ class TunnelService {
         'os ${facts.os.name} ${facts.osVersion ?? '?'}, '
         'lock ${facts.screenLockEnabled}, encrypted ${facts.diskEncrypted}',
       );
-      final key = await (api ?? proxyApi).postureConnect(
-        Uri.parse(instance.proxyUrl),
+      final clientApi = api ?? proxyApi;
+      final proxyUrl = Uri.parse(instance.proxyUrl);
+      await hardwareKeyClient.ensureRegistered(
+        proxyUrl: proxyUrl,
+        instanceUuid: instance.uuid,
+        devicePubkey: payload.devicePublicKey,
+        token: token,
+        requestChallenge: clientApi.deviceKeyChallenge,
+        registerKey: clientApi.deviceKeyRegister,
+      );
+      final digest = canonicalFactsDigest(facts);
+      HardwareKeySignature? hwSig;
+      try {
+        hwSig = await hardwareKeyClient.signConnectOrMfa(
+          instance.uuid,
+          (ts, nonce) => hwConnectMessage(
+            payload.networkId,
+            payload.devicePublicKey,
+            ts,
+            nonce,
+            digest,
+          ),
+        );
+      } catch (_) {}
+      final key = await clientApi.postureConnect(
+        proxyUrl,
         locationId: payload.networkId,
         pubkey: payload.devicePublicKey,
         token: token,
         posture: facts,
+        hardwareSignature: hwSig,
       );
       payload.presharedKey = key.isEmpty ? null : key;
       return null;

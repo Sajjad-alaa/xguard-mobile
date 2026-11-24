@@ -1,5 +1,6 @@
 import 'package:json_annotation/json_annotation.dart';
 import 'package:mobile/data/db/enums.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/posture.dart';
 
 part 'mfa.g.dart';
@@ -14,11 +15,16 @@ class StartMfaRequest {
   @JsonKey(includeFromJson: false, includeToJson: false)
   final DevicePostureFacts? posture;
 
+  /// Wave B: hardware-bound device signature over `xguard-mfa-start-v1`.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final HardwareKeySignature? hardwareSignature;
+
   const StartMfaRequest({
     required this.pubkey,
     required this.locationId,
     required this.method,
     this.posture,
+    this.hardwareSignature,
   });
 
   factory StartMfaRequest.fromJson(Map<String, dynamic> json) =>
@@ -27,6 +33,8 @@ class StartMfaRequest {
   Map<String, dynamic> toJson() => {
     ..._$StartMfaRequestToJson(this),
     'posture': ?posture?.toJson(),
+    if (hardwareSignature != null)
+      'hardware_signature': hardwareSignature!.toJson(),
   };
 }
 

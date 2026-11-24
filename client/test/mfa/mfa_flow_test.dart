@@ -1,6 +1,7 @@
 import 'dart:collection';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/data/db/enums.dart';
 import 'package:mobile/data/mfa/mfa_flow.dart';
@@ -31,6 +32,7 @@ class _FakeTransport implements MfaTransport {
     required int networkId,
     required List<MfaMethod> plan,
     DevicePostureFacts? posture,
+    HardwareKeySignature? hardwareSignature,
   }) async {
     calls.add('start');
     plans.add(List.of(plan));

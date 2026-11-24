@@ -1,6 +1,7 @@
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/monitor.dart';
 import 'package:mobile/data/config_sync/config_sync.dart';
 import 'package:mobile/data/config_sync/sync_service.dart';
@@ -57,6 +58,14 @@ final configSyncServiceProvider = Provider<ConfigSyncService>((ref) {
     tunnels: _PluginTunnels(ref),
     notify: (message) =>
         ref.read(toastManagerProvider.notifier).show(message: message),
+    onSynced: (instance, token) => hardwareKeyClient.ensureRegistered(
+      proxyUrl: Uri.parse(instance.proxyUrl),
+      instanceUuid: instance.uuid,
+      devicePubkey: instance.pubKey,
+      token: token,
+      requestChallenge: proxyApi.deviceKeyChallenge,
+      registerKey: proxyApi.deviceKeyRegister,
+    ),
   );
   ref.onDispose(service.dispose);
   return service;

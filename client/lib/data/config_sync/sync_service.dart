@@ -29,6 +29,8 @@ abstract class ConfigSyncTunnels {
 typedef ConfigFetcher =
     Future<ConfigPoll> Function(String proxyUrl, String token, String? revision);
 typedef TokenReader = Future<String?> Function(XGuardInstance instance);
+typedef PostSyncCallback =
+    Future<void> Function(XGuardInstance instance, String token);
 
 enum SyncResult { notModified, changed, failed }
 
@@ -63,6 +65,7 @@ class ConfigSyncService {
   final TokenReader readToken;
   final ConfigSyncTunnels tunnels;
   final void Function(String message) notify;
+  final PostSyncCallback? onSynced;
   final Random _random;
 
   final Map<int, String> _revisions = {};
@@ -77,6 +80,7 @@ class ConfigSyncService {
     required this.readToken,
     required this.tunnels,
     required this.notify,
+    this.onSynced,
     Random? random,
   }) : _random = random ?? Random();
 
@@ -258,6 +262,11 @@ class ConfigSyncService {
     switch (poll.outcome) {
       case PollNotModified():
         _storeRevision(instance.id, poll.revision);
+        if (onSynced case final cb?) {
+          try {
+            await cb(instance, token);
+          } catch (_) {}
+        }
         return (
           const InstanceSyncReport(SyncResult.notModified),
           PollSucceeded(poll.interval),
@@ -289,6 +298,11 @@ class ConfigSyncService {
           );
         }
         final action = await _applyToTunnel(instance, update);
+        if (onSynced case final cb?) {
+          try {
+            await cb(instance, token);
+          } catch (_) {}
+        }
         return (
           InstanceSyncReport(
             SyncResult.changed,

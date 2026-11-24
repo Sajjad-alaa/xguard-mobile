@@ -12,6 +12,7 @@ import 'package:mobile/data/proxy/config.dart';
 import 'package:mobile/data/proxy/enrollment.dart';
 import 'package:mobile/data/proxy/mfa.dart';
 import 'package:mobile/data/proxy/mfa_flow.dart' as wire;
+import 'package:mobile/data/posture/hwkey.dart';
 import 'package:mobile/data/posture/monitor.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/open/client_headers_interceptor.dart';
@@ -68,7 +69,7 @@ bool _isSecretEndpoint(Uri uri) {
   return _isMfaEndpoint(uri) ||
       segments.contains(enrollmentPathSegments.last) ||
       last == 'poll' ||
-      ({'connect', 'challenge', 'report'}.contains(last) &&
+      ({'connect', 'challenge', 'report', 'register'}.contains(last) &&
           segments.contains(posturePathSegments.last));
 }
 
@@ -348,6 +349,7 @@ class ProxyApi implements PostureReportTransport {
     required String pubkey,
     required String token,
     required DevicePostureFacts posture,
+    HardwareKeySignature? hardwareSignature,
   }) async {
     final endpoint = validatedProxyUri(url, [
       ...posturePathSegments,
@@ -362,6 +364,8 @@ class ProxyApi implements PostureReportTransport {
           'pubkey': pubkey,
           'token': token,
           'posture': posture.toJson(),
+          if (hardwareSignature != null)
+            'hardware_signature': hardwareSignature.toJson(),
         },
         options: Options(followRedirects: false, maxRedirects: 0),
       );
@@ -430,6 +434,47 @@ class ProxyApi implements PostureReportTransport {
     return challenge;
   }
 
+  /// Wave B: requests a hardware key registration challenge nonce.
+  Future<String> deviceKeyChallenge(
+    Uri url, {
+    required String pubkey,
+    required String token,
+  }) async {
+    final endpoint = validatedProxyUri(url, [
+      ...posturePathSegments,
+      'key',
+      'challenge',
+    ]);
+    final response = await _dio.postUri(
+      endpoint,
+      data: {'pubkey': pubkey, 'token': token},
+      options: Options(followRedirects: false, maxRedirects: 0),
+    );
+    final data = response.data;
+    final nonce = data is Map ? data['nonce'] : null;
+    if (nonce is! String || nonce.isEmpty) {
+      throw const FormatException('Invalid hardware key challenge response');
+    }
+    return nonce;
+  }
+
+  /// Wave B: registers a hardware-bound P-256 public key for this device.
+  Future<String?> deviceKeyRegister(Uri url, Map<String, dynamic> body) async {
+    final endpoint = validatedProxyUri(url, [
+      ...posturePathSegments,
+      'key',
+      'register',
+    ]);
+    final response = await _dio.postUri(
+      endpoint,
+      data: body,
+      options: Options(followRedirects: false, maxRedirects: 0),
+    );
+    final data = response.data;
+    final fp = data is Map ? data['fingerprint'] : null;
+    return fp is String ? fp : null;
+  }
+
   /// Continuous posture: sends a report (full facts, or the digest Core holds).
   @override
   Future<PostureReportResult> postureReport(
@@ -439,6 +484,8 @@ class ProxyApi implements PostureReportTransport {
     required String clientVersion,
     DevicePostureFacts? facts,
     String digest = '',
+    String? hardwareKeySignature,
+    String? hardwareKeyFingerprint,
   }) async {
     final data = await _posturePost(target, 'report', {
       'location_id': target.locationId,
@@ -448,6 +495,10 @@ class ProxyApi implements PostureReportTransport {
       'sequence': sequence,
       'client_version': clientVersion,
       if (facts != null) 'facts': facts.toJson() else 'digest': digest,
+      if (hardwareKeySignature != null)
+        'hardware_key_signature': hardwareKeySignature,
+      if (hardwareKeyFingerprint != null)
+        'hardware_key_fingerprint': hardwareKeyFingerprint,
     });
     try {
       return PostureReportResult.fromJson(data);
