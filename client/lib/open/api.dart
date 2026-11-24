@@ -12,6 +12,7 @@ import 'package:mobile/data/proxy/config.dart';
 import 'package:mobile/data/proxy/enrollment.dart';
 import 'package:mobile/data/proxy/mfa.dart';
 import 'package:mobile/data/proxy/mfa_flow.dart' as wire;
+import 'package:mobile/data/posture/monitor.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/open/client_headers_interceptor.dart';
 import 'package:native_dio_adapter/native_dio_adapter.dart';
@@ -67,7 +68,8 @@ bool _isSecretEndpoint(Uri uri) {
   return _isMfaEndpoint(uri) ||
       segments.contains(enrollmentPathSegments.last) ||
       last == 'poll' ||
-      (last == 'connect' && segments.contains(posturePathSegments.last));
+      ({'connect', 'challenge', 'report'}.contains(last) &&
+          segments.contains(posturePathSegments.last));
 }
 
 /// Throws [PostureRejectedException] when [error] is Core refusing the device
@@ -260,7 +262,24 @@ Dio buildProxyDio({
   return dio;
 }
 
-class ProxyApi {
+/// Upper bound on a continuous posture response.
+const _maxPostureResponseBytes = 64 * 1024;
+const _postureTimeout = Duration(seconds: 30);
+
+PostureEdgeException _postureEdgeException(DioException error) {
+  final response = error.response;
+  final data = response?.data;
+  final message = data is Map && data['error'] is String
+      ? (data['error'] as String)
+      : (response == null ? 'Edge unreachable' : 'HTTP ${response.statusCode}');
+  return PostureEdgeException(
+    status: response?.statusCode,
+    code: data is Map && data['code'] is String ? data['code'] as String : null,
+    message: message.length > 512 ? message.substring(0, 512) : message,
+  );
+}
+
+class ProxyApi implements PostureReportTransport {
   static final ProxyApi _instance = ProxyApi._internal();
 
   factory ProxyApi() => _instance;
@@ -360,6 +379,81 @@ class ProxyApi {
       throw const FormatException('Invalid posture connect response');
     }
     return key;
+  }
+
+  Future<Object?> _posturePost(
+    PostureMonitorTarget target,
+    String endpoint,
+    Map<String, dynamic> body,
+  ) async {
+    final uri = validatedProxyUri(target.proxyUrl, [
+      ...posturePathSegments,
+      endpoint,
+    ]);
+    final cancel = CancelToken();
+    try {
+      final response = await _dio.postUri(
+        uri,
+        data: body,
+        cancelToken: cancel,
+        options: Options(
+          followRedirects: false,
+          maxRedirects: 0,
+          sendTimeout: _postureTimeout,
+          receiveTimeout: _postureTimeout,
+        ),
+        onReceiveProgress: (received, total) {
+          if (received > _maxPostureResponseBytes ||
+              total > _maxPostureResponseBytes) {
+            cancel.cancel('posture response too large');
+          }
+        },
+      );
+      return response.data;
+    } on DioException catch (e) {
+      throw _postureEdgeException(e);
+    }
+  }
+
+  /// Continuous posture: asks Core (through Edge) for a scan schedule and nonce.
+  @override
+  Future<PostureChallenge> postureChallenge(PostureMonitorTarget target) async {
+    final data = await _posturePost(target, 'challenge', {
+      'location_id': target.locationId,
+      'pubkey': target.pubkey,
+      'token': target.token,
+    });
+    final challenge = PostureChallenge.fromJson(data);
+    if (challenge == null) {
+      throw const PostureEdgeException(message: 'Invalid posture challenge');
+    }
+    return challenge;
+  }
+
+  /// Continuous posture: sends a report (full facts, or the digest Core holds).
+  @override
+  Future<PostureReportResult> postureReport(
+    PostureMonitorTarget target, {
+    required String nonce,
+    required int sequence,
+    required String clientVersion,
+    DevicePostureFacts? facts,
+    String digest = '',
+  }) async {
+    final data = await _posturePost(target, 'report', {
+      'location_id': target.locationId,
+      'pubkey': target.pubkey,
+      'token': target.token,
+      'nonce': nonce,
+      'sequence': sequence,
+      'client_version': clientVersion,
+      if (facts != null) 'facts': facts.toJson() else 'digest': digest,
+    });
+    try {
+      return PostureReportResult.fromJson(data);
+    } on FormatException catch (e) {
+      throw PostureEdgeException(message: e.message);
+    }
   }
 
   Future<EnrollmentStartResponse> startEnrollment(

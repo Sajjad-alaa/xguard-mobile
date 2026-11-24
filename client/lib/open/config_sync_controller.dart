@@ -1,6 +1,7 @@
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/data/posture/monitor.dart';
 import 'package:mobile/data/config_sync/config_sync.dart';
 import 'package:mobile/data/config_sync/sync_service.dart';
 import 'package:mobile/data/db/database.dart';
@@ -24,7 +25,10 @@ class _PluginTunnels implements ConfigSyncTunnels {
   PluginTunnelEventData? get active => ref.read(pluginActiveTunnelStateProvider);
 
   @override
-  Future<void> disconnect() => _plugin.closeTunnel();
+  Future<void> disconnect() async {
+    await _plugin.closeTunnel();
+    postureMonitors.stop();
+  }
 
   @override
   Future<String?> reconnect(
