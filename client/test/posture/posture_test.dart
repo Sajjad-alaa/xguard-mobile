@@ -169,7 +169,7 @@ void main() {
         'os': PostureOs.android.wire,
         'client_version': '2.2.0',
         'collected_at': 1795341600,
-        'facts_revision': 2,
+        'facts_revision': 3,
         'os_version': '15',
         'os_name': 'Android 15',
         'disk_encrypted': true,
@@ -252,7 +252,7 @@ void main() {
         'os': PostureOs.ios.wire,
         'client_version': '0.0.0',
         'collected_at': 1795341600,
-        'facts_revision': 2,
+        'facts_revision': 3,
         'os_name': 'iOS',
       });
       expect(json.containsKey('os_version'), isFalse);
@@ -260,6 +260,66 @@ void main() {
       expect(json.containsKey('screen_lock_enabled'), isFalse);
       expect(json.containsKey('security_patch_date'), isFalse);
     });
+
+    test('reports Android management, developer options and USB debugging', () {
+      final json = buildPostureFacts(
+        const PostureProbes(
+          os: PostureOs.android,
+          clientVersion: '2.4.0',
+          managed: true,
+          developerOptions: true,
+          adb: false,
+        ),
+        DateTime.utc(2026, 11, 22, 10, 0, 0),
+      ).toJson();
+      expect(json['facts_revision'], 3);
+      expect(json['mdm_enrolled'], isTrue);
+      expect(json['developer_options_enabled'], isTrue);
+      expect(json['adb_enabled'], isFalse);
+
+      // Unknown probes are left out, so Core reports them as undetermined.
+      final unknown = buildPostureFacts(
+        const PostureProbes(os: PostureOs.android, clientVersion: '2.4.0'),
+        DateTime.utc(2026, 11, 22, 10, 0, 0),
+      ).toJson();
+      for (final key in [
+        'mdm_enrolled',
+        'developer_options_enabled',
+        'adb_enabled',
+      ]) {
+        expect(unknown.containsKey(key), isFalse, reason: key);
+      }
+    });
+
+    test(
+      'reports iOS managed app configuration but never developer options',
+      () {
+        final json = buildPostureFacts(
+          const PostureProbes(
+            os: PostureOs.ios,
+            clientVersion: '2.4.0',
+            managed: false,
+            developerOptions: true,
+            adb: true,
+          ),
+          DateTime.utc(2026, 11, 22, 10, 0, 0),
+        ).toJson();
+        expect(json['mdm_enrolled'], isFalse);
+        expect(json.containsKey('developer_options_enabled'), isFalse);
+        expect(json.containsKey('adb_enabled'), isFalse);
+        // Desktop-only probes are never sent from a phone.
+        for (final key in [
+          'edr_agents',
+          'forbidden_processes',
+          'trusted_roots_present',
+          'client_integrity_ok',
+          'ip_forwarding_enabled',
+          'domain_name',
+        ]) {
+          expect(json.containsKey(key), isFalse, reason: key);
+        }
+      },
+    );
 
     test('strips control characters and caps long client versions', () {
       final longVersion = '1.\n${'2' * 200}';

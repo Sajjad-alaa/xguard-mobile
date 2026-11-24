@@ -20,5 +20,22 @@ import flutter_local_notifications
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // XGuard device posture: read-only facts. An MDM that manages the app delivers a managed
+    // app configuration under this key; its presence means the app (and so the device) is
+    // managed.
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "XGuardPosture") {
+      let channel = FlutterMethodChannel(
+        name: "local.xguard.mobile/posture", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        switch call.method {
+        case "facts":
+          let managed =
+            UserDefaults.standard.dictionary(forKey: "com.apple.configuration.managed") != nil
+          result(["managedAppConfig": managed])
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+    }
   }
 }

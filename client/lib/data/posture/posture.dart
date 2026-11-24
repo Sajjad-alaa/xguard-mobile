@@ -1,6 +1,6 @@
 // XGuard device posture: the facts the app reports about its own device when it
 // connects to a location with posture policies. Mirrors `DevicePostureFacts`
-// and `PostureOs` in `proto/common/client_types.proto` (xguard-proto f79e518).
+// and `PostureOs` in `proto/common/client_types.proto` (xguard-proto 60b7160).
 //
 // The facts are an attestation, not proof: Core cannot verify them. Missing
 // facts are left out of the JSON and Core treats them as unknown, which fails
@@ -30,9 +30,12 @@ const int _maxStringFact = 128;
 /// `DevicePostureFacts.facts_revision`: the set of facts this app knows how to
 /// report. Revision 2 is "every fact the platform can detect": on a phone that
 /// is OS version, screen lock, storage encryption and (Android) patch level.
-/// Core uses it to tell an app that is too old to report a fact from one that
-/// could not determine it.
-const int postureFactsRevision = 2;
+/// Revision 3 adds the enterprise probes a phone can report: management (MDM
+/// work profile or device owner on Android, managed app configuration on iOS)
+/// and, on Android, developer options and USB debugging. Core uses it to tell
+/// an app that is too old to report a fact from one that could not determine
+/// it.
+const int postureFactsRevision = 3;
 
 /// The leading dotted number of a version string ("17.5.1", "14",
 /// "15.0.0 (beta)" → "15.0.0"), or null when there is none.
@@ -83,6 +86,16 @@ class DevicePostureFacts {
   final bool? deviceIntegrity;
   final String? securityPatchDate;
 
+  /// Managed by an MDM: Android work profile or device owner, iOS managed app
+  /// configuration present.
+  final bool? mdmEnrolled;
+
+  /// Android developer options are on.
+  final bool? developerOptionsEnabled;
+
+  /// Android USB debugging (ADB) is on.
+  final bool? adbEnabled;
+
   /// Unix seconds, client clock.
   final int collectedAt;
 
@@ -100,6 +113,9 @@ class DevicePostureFacts {
     this.screenLockEnabled,
     this.deviceIntegrity,
     this.securityPatchDate,
+    this.mdmEnrolled,
+    this.developerOptionsEnabled,
+    this.adbEnabled,
   });
 
   /// Facts a phone cannot report reliably are never sent: kernel, firewall,
@@ -117,6 +133,9 @@ class DevicePostureFacts {
     'screen_lock_enabled': ?screenLockEnabled,
     'device_integrity': ?deviceIntegrity,
     'security_patch_date': ?securityPatchDate,
+    'mdm_enrolled': ?mdmEnrolled,
+    'developer_options_enabled': ?developerOptionsEnabled,
+    'adb_enabled': ?adbEnabled,
   };
 }
 
@@ -134,6 +153,17 @@ class PostureProbes {
   final int? androidEncryptionStatus;
   final String? androidSecurityPatch;
 
+  /// Android: an active admin of this device is its device owner or the
+  /// profile owner of this (work) profile (`DevicePolicyManager`). iOS: a
+  /// managed app configuration (`com.apple.configuration.managed`) is present.
+  final bool? managed;
+
+  /// Android `Settings.Global.DEVELOPMENT_SETTINGS_ENABLED`.
+  final bool? developerOptions;
+
+  /// Android `Settings.Global.ADB_ENABLED`.
+  final bool? adb;
+
   const PostureProbes({
     required this.os,
     this.osVersion,
@@ -141,6 +171,9 @@ class PostureProbes {
     this.deviceSecure,
     this.androidEncryptionStatus,
     this.androidSecurityPatch,
+    this.managed,
+    this.developerOptions,
+    this.adb,
   });
 }
 
@@ -198,6 +231,15 @@ DevicePostureFacts buildPostureFacts(PostureProbes probes, DateTime now) {
     securityPatchDate: probes.os == PostureOs.android
         ? normalizePatchDate(probes.androidSecurityPatch)
         : null,
+    mdmEnrolled: probes.os == PostureOs.android || probes.os == PostureOs.ios
+        ? probes.managed
+        : null,
+    // iOS has no developer options an app can read (Developer Mode is not
+    // exposed), so they are only reported on Android.
+    developerOptionsEnabled: probes.os == PostureOs.android
+        ? probes.developerOptions
+        : null,
+    adbEnabled: probes.os == PostureOs.android ? probes.adb : null,
     collectedAt: now.toUtc().millisecondsSinceEpoch ~/ 1000,
   );
 }
