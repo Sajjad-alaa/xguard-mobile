@@ -252,6 +252,40 @@ void _writeStringField(BytesBuilder out, int fieldNumber, String value) {
   out.add(bytes);
 }
 
+void _writeMessageField(BytesBuilder out, int fieldNumber, Uint8List bytes) {
+  _writeVarint(out, (fieldNumber << 3) | 2);
+  _writeVarint(out, bytes.length);
+  out.add(bytes);
+}
+
+Uint8List _encodeEdrAgent(PostureEdrAgent agent) {
+  final out = BytesBuilder(copy: false);
+  if (agent.id.isNotEmpty) _writeStringField(out, 1, agent.id);
+  if (agent.running) _writeBoolField(out, 2, true);
+  if (agent.vendorSigned case final v?) _writeBoolField(out, 3, v);
+  if (agent.signer case final v?) _writeStringField(out, 4, v);
+  return out.toBytes();
+}
+
+Uint8List _encodeCustomCheckResult(PostureCustomCheckResult result) {
+  final out = BytesBuilder(copy: false);
+  if (result.id.isNotEmpty) _writeStringField(out, 1, result.id);
+  if (result.outcome.wire != 0) _writeVarintField(out, 2, result.outcome.wire);
+  if (result.matchedDetail case final v?) _writeStringField(out, 3, v);
+  return out.toBytes();
+}
+
+Uint8List _encodeWindowsAvStatus(PostureWindowsAvStatus av) {
+  final out = BytesBuilder(copy: false);
+  if (av.productName.isNotEmpty) _writeStringField(out, 1, av.productName);
+  if (av.productState case final v?) _writeVarintField(out, 2, v);
+  if (av.enabled) _writeBoolField(out, 3, true);
+  if (av.definitionsUpToDate) _writeBoolField(out, 4, true);
+  if (av.realtimeProtectionEnabled case final v?) _writeBoolField(out, 5, v);
+  if (av.signatureAgeDays case final v?) _writeVarintField(out, 6, v);
+  return out.toBytes();
+}
+
 /// Canonical protobuf3 digest of `DevicePostureFacts` with `collected_at` zeroed
 /// (matches Core `continuous::digest::facts_digest` byte-for-byte).
 String canonicalFactsDigest(DevicePostureFacts facts) {
@@ -269,9 +303,20 @@ String canonicalFactsDigest(DevicePostureFacts facts) {
   if (facts.securityPatchDate case final v?) _writeStringField(out, 13, v);
   // Field 14 (`collected_at`) is always zeroed -> omitted in proto3.
   if (facts.factsRevision != 0) _writeVarintField(out, 15, facts.factsRevision);
+  for (final agent in facts.edrAgents) {
+    _writeMessageField(out, 16, _encodeEdrAgent(agent));
+  }
   if (facts.mdmEnrolled case final v?) _writeBoolField(out, 22, v);
   if (facts.developerOptionsEnabled case final v?) _writeBoolField(out, 28, v);
   if (facts.adbEnabled case final v?) _writeBoolField(out, 29, v);
+  for (final result in facts.customCheckResults) {
+    _writeMessageField(out, 30, _encodeCustomCheckResult(result));
+  }
+  for (final av in facts.windowsAvProducts) {
+    _writeMessageField(out, 31, _encodeWindowsAvStatus(av));
+  }
+  if (facts.catalogVersion case final v?) _writeStringField(out, 32, v);
+  if (facts.avSignatureAgeDays case final v?) _writeVarintField(out, 33, v);
 
   return sha256.convert(out.toBytes()).toString();
 }

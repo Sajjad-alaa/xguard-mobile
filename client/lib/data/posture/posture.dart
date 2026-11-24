@@ -35,7 +35,189 @@ const int _maxStringFact = 128;
 /// and, on Android, developer options and USB debugging. Core uses it to tell
 /// an app that is too old to report a fact from one that could not determine
 /// it.
-const int postureFactsRevision = 3;
+/// Revision 4 adds custom check evaluation results (`custom_check_results`),
+/// catalog AV/EDR entries, and Windows AV fields on the wire.
+const int postureFactsRevision = 4;
+
+enum PostureCheckOutcome {
+  unspecified(0),
+  trueOutcome(1),
+  falseOutcome(2),
+  unknown(3);
+
+  final int wire;
+
+  const PostureCheckOutcome(this.wire);
+}
+
+enum PostureCustomCheckKind {
+  unspecified(0),
+  process(1),
+  fileExists(2),
+  fileHash(3),
+  fileVersion(4),
+  registry(5),
+  service(6),
+  application(7),
+  configProfile(8);
+
+  final int wire;
+
+  const PostureCustomCheckKind(this.wire);
+
+  static PostureCustomCheckKind fromWire(Object? value) => switch (value) {
+    1 => process,
+    2 => fileExists,
+    3 => fileHash,
+    4 => fileVersion,
+    5 => registry,
+    6 => service,
+    7 => application,
+    8 => configProfile,
+    _ => unspecified,
+  };
+}
+
+class PostureCustomCheck {
+  final String id;
+  final PostureCustomCheckKind kind;
+  final String? label;
+  final String? name;
+  final String? minVersion;
+
+  const PostureCustomCheck({
+    required this.id,
+    required this.kind,
+    this.label,
+    this.name,
+    this.minVersion,
+  });
+
+  static PostureCustomCheck? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final id = json['id'];
+    if (id is! String || id.isEmpty) return null;
+    return PostureCustomCheck(
+      id: id,
+      kind: PostureCustomCheckKind.fromWire(json['kind']),
+      label: json['label'] is String ? json['label'] as String : null,
+      name: json['name'] is String ? json['name'] as String : null,
+      minVersion: json['min_version'] is String
+          ? json['min_version'] as String
+          : null,
+    );
+  }
+}
+
+class PostureProbeConfig {
+  final List<PostureCustomCheck> customChecks;
+
+  const PostureProbeConfig({this.customChecks = const []});
+
+  static PostureProbeConfig? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final rawChecks = json['custom_checks'];
+    final checks = rawChecks is List
+        ? rawChecks
+              .map(PostureCustomCheck.fromJson)
+              .whereType<PostureCustomCheck>()
+              .toList()
+        : const <PostureCustomCheck>[];
+    return PostureProbeConfig(customChecks: checks);
+  }
+}
+
+class PostureCustomCheckResult {
+  final String id;
+  final PostureCheckOutcome outcome;
+  final String? matchedDetail;
+
+  const PostureCustomCheckResult({
+    required this.id,
+    required this.outcome,
+    this.matchedDetail,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'outcome': outcome.wire,
+    'matched_detail': ?matchedDetail,
+  };
+}
+
+class PostureEdrAgent {
+  final String id;
+  final bool running;
+  final bool? vendorSigned;
+  final String? signer;
+
+  const PostureEdrAgent({
+    required this.id,
+    required this.running,
+    this.vendorSigned,
+    this.signer,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'running': running,
+    'vendor_signed': ?vendorSigned,
+    'signer': ?signer,
+  };
+}
+
+class PostureWindowsAvStatus {
+  final String productName;
+  final int? productState;
+  final bool enabled;
+  final bool definitionsUpToDate;
+  final bool? realtimeProtectionEnabled;
+  final int? signatureAgeDays;
+
+  const PostureWindowsAvStatus({
+    required this.productName,
+    this.productState,
+    required this.enabled,
+    required this.definitionsUpToDate,
+    this.realtimeProtectionEnabled,
+    this.signatureAgeDays,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'product_name': productName,
+    'product_state': ?productState,
+    'enabled': enabled,
+    'definitions_up_to_date': definitionsUpToDate,
+    'realtime_protection_enabled': ?realtimeProtectionEnabled,
+    'signature_age_days': ?signatureAgeDays,
+  };
+}
+
+/// Compares dotted numeric versions (`"2.4.1"` >= `"2.4"`).
+bool? dottedVersionAtLeast(String actual, String minimum) {
+  List<int>? parse(String raw) {
+    final cleaned = raw.trim().split(RegExp(r'[-+ ~:]')).first.trim();
+    if (cleaned.isEmpty) return null;
+    final parts = <int>[];
+    for (final seg in cleaned.split('.')) {
+      final n = int.tryParse(seg);
+      if (n == null || n < 0) return null;
+      parts.add(n);
+    }
+    return parts.isEmpty || parts.length > 8 ? null : parts;
+  }
+
+  final a = parse(actual);
+  final b = parse(minimum);
+  if (a == null || b == null) return null;
+  final len = a.length > b.length ? a.length : b.length;
+  for (var i = 0; i < len; i++) {
+    final av = i < a.length ? a[i] : 0;
+    final bv = i < b.length ? b[i] : 0;
+    if (av != bv) return av > bv;
+  }
+  return true;
+}
 
 /// The leading dotted number of a version string ("17.5.1", "14",
 /// "15.0.0 (beta)" → "15.0.0"), or null when there is none.
@@ -96,6 +278,13 @@ class DevicePostureFacts {
   /// Android USB debugging (ADB) is on.
   final bool? adbEnabled;
 
+  /// Evaluated custom check outcomes (facts revision 4).
+  final List<PostureCustomCheckResult> customCheckResults;
+  final List<PostureEdrAgent> edrAgents;
+  final List<PostureWindowsAvStatus> windowsAvProducts;
+  final String? catalogVersion;
+  final int? avSignatureAgeDays;
+
   /// Unix seconds, client clock.
   final int collectedAt;
 
@@ -116,6 +305,11 @@ class DevicePostureFacts {
     this.mdmEnrolled,
     this.developerOptionsEnabled,
     this.adbEnabled,
+    this.customCheckResults = const [],
+    this.edrAgents = const [],
+    this.windowsAvProducts = const [],
+    this.catalogVersion,
+    this.avSignatureAgeDays,
   });
 
   /// Facts a phone cannot report reliably are never sent: kernel, firewall,
@@ -136,6 +330,15 @@ class DevicePostureFacts {
     'mdm_enrolled': ?mdmEnrolled,
     'developer_options_enabled': ?developerOptionsEnabled,
     'adb_enabled': ?adbEnabled,
+    if (customCheckResults.isNotEmpty)
+      'custom_check_results':
+          customCheckResults.map((r) => r.toJson()).toList(),
+    if (edrAgents.isNotEmpty)
+      'edr_agents': edrAgents.map((a) => a.toJson()).toList(),
+    if (windowsAvProducts.isNotEmpty)
+      'windows_av_products': windowsAvProducts.map((w) => w.toJson()).toList(),
+    'catalog_version': ?catalogVersion,
+    'av_signature_age_days': ?avSignatureAgeDays,
   };
 }
 
@@ -164,6 +367,9 @@ class PostureProbes {
   /// Android `Settings.Global.ADB_ENABLED`.
   final bool? adb;
 
+  /// Pre-evaluated custom check results when probes were requested.
+  final List<PostureCustomCheckResult> customCheckResults;
+
   const PostureProbes({
     required this.os,
     this.osVersion,
@@ -174,6 +380,7 @@ class PostureProbes {
     this.managed,
     this.developerOptions,
     this.adb,
+    this.customCheckResults = const [],
   });
 }
 
@@ -240,6 +447,7 @@ DevicePostureFacts buildPostureFacts(PostureProbes probes, DateTime now) {
         ? probes.developerOptions
         : null,
     adbEnabled: probes.os == PostureOs.android ? probes.adb : null,
+    customCheckResults: probes.customCheckResults,
     collectedAt: now.toUtc().millisecondsSinceEpoch ~/ 1000,
   );
 }
