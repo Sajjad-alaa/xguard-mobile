@@ -216,6 +216,46 @@ void main() {
     expect(monitor.status.value.state, PostureMonitorState.stopped);
   });
 
+  test('changed A2 probe fact (adbEnabled) triggers a full report', () async {
+    var adbEnabled = false;
+    final transport = _FakeTransport([
+      () => _challenge('a'),
+      () {
+        adbEnabled = true;
+        return PostureReportResult(
+          status: PostureReportStatus.compliant,
+          digest: 'd' * 64,
+          next: _challenge('b'),
+        );
+      },
+      () => const PostureReportResult(
+        status: PostureReportStatus.compliant,
+        sessionEnded: true,
+      ),
+    ]);
+    final monitor = PostureMonitor(
+      target: _target,
+      transport: transport,
+      collect: () async => DevicePostureFacts(
+        os: PostureOs.android,
+        clientVersion: '2.4.0',
+        collectedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        diskEncrypted: true,
+        factsRevision: 3,
+        adbEnabled: adbEnabled,
+      ),
+      retryDelay: Duration.zero,
+      random: Random(1),
+    );
+    await monitor.run();
+    final reports = transport.calls
+        .where((c) => c['path'] == 'report')
+        .toList();
+    expect(reports, hasLength(2));
+    expect(reports[1]['facts'], isNotNull);
+    expect((reports[1]['facts'] as Map)['adb_enabled'], isTrue);
+  });
+
   test(
     're-challenges on an invalid nonce and retries when unreachable',
     () async {
