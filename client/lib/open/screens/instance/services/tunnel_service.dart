@@ -8,6 +8,7 @@ import 'package:mobile/data/mfa/mfa_transport.dart';
 import 'package:mobile/data/mfa/mfa_plan.dart';
 import 'package:mobile/data/plugin/plugin.dart';
 import 'package:mobile/data/posture/collect.dart';
+import 'package:mobile/data/posture/monitor.dart';
 import 'package:mobile/data/posture/posture.dart';
 import 'package:mobile/data/proxy/config.dart';
 import 'package:mobile/data/proxy/enrollment.dart';
@@ -187,6 +188,7 @@ class TunnelService {
     }
 
     await wireguardPlugin.startTunnel(jsonEncode(payload.toJson()));
+    await _startPostureMonitor(instance, location, payload);
 
     // The original instance, not a refreshed one: its policy decided whether
     // the connect sheet let the user pick [trafficMethod].
@@ -249,6 +251,42 @@ class TunnelService {
         "Failed to remember connection preferences for location ${location.id}",
         e,
       );
+    }
+  }
+
+  /// Continuous posture: while the tunnel is up, the app re-checks the device
+  /// every scan interval and reports to Core (see `data/posture/monitor.dart`
+  /// for what iOS and Android allow in the background).
+  static Future<void> _startPostureMonitor(
+    XGuardInstance instance,
+    Location location,
+    PluginConnectPayload payload,
+  ) async {
+    if (!payload.postureCheckRequired) {
+      postureMonitors.stop();
+      return;
+    }
+    final token = await instance.pollingToken();
+    if (token == null) {
+      reportMissingSecret(instance.logName, "Proxy token");
+      return;
+    }
+    try {
+      postureMonitors.start(
+        PostureMonitor(
+          target: PostureMonitorTarget(
+            proxyUrl: Uri.parse(instance.proxyUrl),
+            locationId: payload.networkId,
+            locationName: location.name,
+            pubkey: payload.devicePublicKey,
+            token: token,
+          ),
+          transport: proxyApi,
+          collect: collectPostureFacts,
+        ),
+      );
+    } catch (e) {
+      talker.error('Failed to start posture monitoring', e);
     }
   }
 
@@ -334,6 +372,7 @@ class TunnelService {
         error: e,
       );
     }
+    await _startPostureMonitor(instance, location, payload);
     return const ConnectResult.connected();
   }
 

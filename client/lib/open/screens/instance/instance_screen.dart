@@ -6,6 +6,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/data/posture/monitor.dart';
 import 'package:mobile/data/db/database.dart';
 import 'package:mobile/data/mfa/mfa_plan.dart';
 import 'package:mobile/data/plugin/plugin.dart';
@@ -315,6 +316,7 @@ class _InstanceAppBar extends ConsumerWidget implements PreferredSizeWidget {
                     onTap: () async {
                       try {
                         await wireguardPlugin.closeTunnel();
+                        postureMonitors.stop();
                         talker.debug("Disconnected all locations");
                       } catch (e) {
                         toaster.showError(
@@ -396,6 +398,7 @@ class _LocationList extends HookConsumerWidget {
     Future<void> onDisconnect(Location location) async {
       try {
         await wireguardPlugin.closeTunnel();
+        postureMonitors.stop();
         talker.debug("Disconnected from ${location.name}");
       } catch (e) {
         toaster.showError(message: "Failed to disconnect", error: e);
@@ -437,6 +440,7 @@ class _LocationList extends HookConsumerWidget {
           }
 
           await wireguardPlugin.closeTunnel();
+          postureMonitors.stop();
         }
 
         if (context.mounted) {
