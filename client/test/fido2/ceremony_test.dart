@@ -78,15 +78,17 @@ void main() {
     String? pin = '1234',
     List<String> ids = const ['AQID'],
     String instanceUrl = 'https://xguard.example.com/',
+    String? proxyUrl,
   }) => runner.run(
     instanceUrl: instanceUrl,
+    proxyUrl: proxyUrl,
     challenge: 'q83vEjRWeJA-_q83vEjRWeJA',
     credentialIds: ids,
     pin: pin,
   );
 
   test('asks the key for the instance RP with the canonical hash', () async {
-    final outcome = await run();
+    final outcome = await run(proxyUrl: 'https://edge.xguard.example.com/');
     expect(outcome, isA<Fido2Signed>());
     final call = key.calls.single;
     expect(call['rpId'], 'xguard.example.com');
@@ -122,6 +124,15 @@ void main() {
     );
     expect(
       (await run(instanceUrl: 'https://10.1.1.1') as Fido2Problem).kind,
+      Fido2ProblemKind.badChallenge,
+    );
+    expect(
+      (await run(
+            instanceUrl: 'https://idp.evil.com',
+            proxyUrl: 'https://edge.xguard.example.com',
+          )
+          as Fido2Problem)
+          .kind,
       Fido2ProblemKind.badChallenge,
     );
     final unsupported = Fido2CeremonyRunner(platformSupported: () => false);

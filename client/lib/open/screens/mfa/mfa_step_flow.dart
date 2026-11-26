@@ -168,7 +168,11 @@ class MfaStepFlow implements MfaStepHost {
       openidDisplayName: openidDisplayName,
       openidProvider: openidProvider ?? OpenIdProvider.custom,
     ),
-    MfaMethod.fido2 => MfaFido2Screen(host: this, instanceUrl: instanceUrl),
+    MfaMethod.fido2 => MfaFido2Screen(
+      host: this,
+      instanceUrl: instanceUrl,
+      proxyUrl: proxyUrl,
+    ),
     MfaMethod.radius => MfaRadiusScreen(host: this),
   };
 }

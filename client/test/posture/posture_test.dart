@@ -548,56 +548,130 @@ void main() {
       expect(dottedVersionAtLeast('invalid', '10.0'), isNull);
     });
 
-    test('evaluateMobileCustomChecks handles Android application checks and iOS/unsupported unknowns', () {
-      const checks = [
-        PostureCustomCheck(
-          id: 'cc_bd',
-          kind: PostureCustomCheckKind.application,
-          name: 'com.bitdefender.security',
-          minVersion: '3.4.0',
-        ),
-        PostureCustomCheck(
-          id: 'cc_old',
-          kind: PostureCustomCheckKind.application,
-          name: 'com.crowdstrike.falcon',
-          minVersion: '7.5.0',
-        ),
-        PostureCustomCheck(
-          id: 'cc_missing',
-          kind: PostureCustomCheckKind.application,
-          name: 'com.sentinelone.agent',
-        ),
-        PostureCustomCheck(
-          id: 'cc_proc',
-          kind: PostureCustomCheckKind.process,
-          name: 'falcon-sensor',
-        ),
-      ];
+    test('computeCatalogDigest matches Core pinned vector and detects tampering', () {
+      const acme = PostureCatalogProduct(
+        id: 'acme_edr',
+        name: 'Acme EDR',
+        processNames: ['acmed', 'acme-agent', 'acmed'],
+        serviceNames: ['AcmeSvc'],
+        installPaths: [r'C:\Program Files\Acme'],
+        bundleIds: ['com.acme.edr'],
+        packageNames: ['com.acme.mobile'],
+        windowsSigner: 'Acme Security Inc.',
+        macosTeamId: 'TEAM123456',
+        linuxPackages: ['acme-edr'],
+      );
+      expect(
+        computeCatalogDigest([acme]),
+        'cd06f58e89bffc7c5368e1804ed313aa9ed2b149d2fed26f6a9557f3816322df',
+      );
+      const tampered = PostureCatalogProduct(id: 'acme_edr', name: 'Acme EDR');
+      expect(
+        computeCatalogDigest([tampered]),
+        isNot('cd06f58e89bffc7c5368e1804ed313aa9ed2b149d2fed26f6a9557f3816322df'),
+      );
+    });
+
+    test('evaluateMobileCustomChecks binds canonicalProbeId, checks signing cert, strips matchedDetail, and rejects mismatches', () {
+      PostureCustomCheck canonical(
+        PostureCustomCheckKind kind, {
+        String? name,
+        String? minVersion,
+        String? signer,
+      }) {
+        final draft = PostureCustomCheck(
+          id: '',
+          kind: kind,
+          name: name,
+          minVersion: minVersion,
+          signer: signer,
+        );
+        return PostureCustomCheck(
+          id: canonicalProbeId(draft)!,
+          kind: kind,
+          name: name,
+          minVersion: minVersion,
+          signer: signer,
+        );
+      }
+
+      const certHex =
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const wrongHex =
+          'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+      final bd = canonical(
+        PostureCustomCheckKind.application,
+        name: 'com.bitdefender.security',
+        minVersion: '3.4.0',
+        signer: 'sha256:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA',
+      );
+      final oldApp = canonical(
+        PostureCustomCheckKind.application,
+        name: 'com.crowdstrike.falcon',
+        minVersion: '7.5.0',
+      );
+      final missing = canonical(
+        PostureCustomCheckKind.application,
+        name: 'com.sentinelone.agent',
+      );
+      final proc = canonical(
+        PostureCustomCheckKind.process,
+        name: 'falcon-sensor',
+      );
+      final badSigner = canonical(
+        PostureCustomCheckKind.application,
+        name: 'com.bitdefender.security',
+        signer: wrongHex,
+      );
+      const spoofedId = PostureCustomCheck(
+        id: 'cc_spoofed',
+        kind: PostureCustomCheckKind.application,
+        name: 'com.bitdefender.security',
+      );
 
       final androidResults = evaluateMobileCustomChecks(
         os: PostureOs.android,
-        checks: checks,
+        checks: [bd, oldApp, missing, proc, badSigner, spoofedId],
         installedApps: const {
-          'com.bitdefender.security': '3.5.1',
-          'com.crowdstrike.falcon': '7.4.9',
+          'com.bitdefender.security': InstalledAppInfo(
+            version: '3.5.1',
+            signerDigests: [certHex],
+          ),
+          'com.crowdstrike.falcon': InstalledAppInfo(version: '7.4.9'),
         },
       );
-      expect(androidResults.length, 4);
-      expect(androidResults[0].id, 'cc_bd');
+      expect(androidResults.length, 6);
+      expect(androidResults[0].id, bd.id);
       expect(androidResults[0].outcome, PostureCheckOutcome.trueOutcome);
-      expect(androidResults[0].matchedDetail, contains('3.5.1'));
-      expect(androidResults[1].id, 'cc_old');
+      expect(androidResults[0].matchedDetail, isNull);
+      expect(androidResults[1].id, oldApp.id);
       expect(androidResults[1].outcome, PostureCheckOutcome.falseOutcome);
       expect(androidResults[1].matchedDetail, isNull);
-      expect(androidResults[2].id, 'cc_missing');
+      expect(androidResults[2].id, missing.id);
       expect(androidResults[2].outcome, PostureCheckOutcome.falseOutcome);
-      expect(androidResults[3].id, 'cc_proc');
+      expect(androidResults[3].id, proc.id);
       expect(androidResults[3].outcome, PostureCheckOutcome.unknown);
+      expect(androidResults[4].id, badSigner.id);
+      expect(androidResults[4].outcome, PostureCheckOutcome.falseOutcome);
+      expect(androidResults[5].id, 'cc_spoofed');
+      expect(androidResults[5].outcome, PostureCheckOutcome.unknown);
+
+      final missingCertResults = evaluateMobileCustomChecks(
+        os: PostureOs.android,
+        checks: [bd],
+        installedApps: const {
+          'com.bitdefender.security': InstalledAppInfo(version: '3.5.1'),
+        },
+      );
+      expect(missingCertResults.single.outcome, PostureCheckOutcome.unknown);
 
       final iosResults = evaluateMobileCustomChecks(
         os: PostureOs.ios,
-        checks: checks,
-        installedApps: const {'com.bitdefender.security': '3.5.1'},
+        checks: [bd, missing, proc],
+        installedApps: const {
+          'com.bitdefender.security': InstalledAppInfo(version: '3.5.1'),
+        },
       );
       expect(
         iosResults.every((r) => r.outcome == PostureCheckOutcome.unknown),

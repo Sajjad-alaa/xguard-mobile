@@ -29,12 +29,14 @@ class MfaFido2Screen extends HookConsumerWidget {
 
   /// The XGuard URL the device enrolled with; its domain is the relying party.
   final String instanceUrl;
+  final String? proxyUrl;
   final Fido2CeremonyRunner? runner;
 
   const MfaFido2Screen({
     super.key,
     required this.host,
     required this.instanceUrl,
+    this.proxyUrl,
     this.runner,
   });
 
@@ -99,6 +101,7 @@ class MfaFido2Screen extends HookConsumerWidget {
         waitingForKey.value = true;
         final outcome = await ceremony.run(
           instanceUrl: instanceUrl,
+          proxyUrl: proxyUrl,
           challenge: challenge,
           credentialIds: host.controller.credentialIds,
           pin: pinController.text,

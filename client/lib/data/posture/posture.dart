@@ -6,6 +6,11 @@
 // facts are left out of the JSON and Core treats them as unknown, which fails
 // every rule that needs them.
 
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
 /// `PostureOs` on the wire.
 enum PostureOs {
   unspecified(0),
@@ -78,19 +83,62 @@ enum PostureCustomCheckKind {
   };
 }
 
+String? _parseRegistryOp(Object? value) => switch (value) {
+  1 || 'exists' || 'EXISTS' || 'POSTURE_REGISTRY_OPERATOR_EXISTS' => 'exists',
+  2 || 'equals' || 'EQUALS' || 'POSTURE_REGISTRY_OPERATOR_EQUALS' => 'equals',
+  3 || 'contains' || 'CONTAINS' || 'POSTURE_REGISTRY_OPERATOR_CONTAINS' =>
+    'contains',
+  4 || 'at_least' || 'AT_LEAST' || 'POSTURE_REGISTRY_OPERATOR_AT_LEAST' =>
+    'at_least',
+  _ => null,
+};
+
+String? _parseServiceState(Object? value) => switch (value) {
+  1 || 'installed' || 'INSTALLED' || 'POSTURE_SERVICE_STATE_INSTALLED' =>
+    'installed',
+  2 || 'running' || 'RUNNING' || 'POSTURE_SERVICE_STATE_RUNNING' => 'running',
+  _ => null,
+};
+
+int _compareUtf8(String a, String b) {
+  final ba = utf8.encode(a);
+  final bb = utf8.encode(b);
+  final len = ba.length < bb.length ? ba.length : bb.length;
+  for (var i = 0; i < len; i++) {
+    if (ba[i] != bb[i]) return ba[i] - bb[i];
+  }
+  return ba.length - bb.length;
+}
+
 class PostureCustomCheck {
   final String id;
   final PostureCustomCheckKind kind;
   final String? label;
   final String? name;
+  final String? path;
+  final String? signer;
+  final String? sha256;
   final String? minVersion;
+  final String? registryValueName;
+  final String? registryOp;
+  final String? registryExpected;
+  final String? serviceState;
+  final String? profileId;
 
   const PostureCustomCheck({
     required this.id,
     required this.kind,
     this.label,
     this.name,
+    this.path,
+    this.signer,
+    this.sha256,
     this.minVersion,
+    this.registryValueName,
+    this.registryOp,
+    this.registryExpected,
+    this.serviceState,
+    this.profileId,
   });
 
   static PostureCustomCheck? fromJson(Object? json) {
@@ -102,17 +150,174 @@ class PostureCustomCheck {
       kind: PostureCustomCheckKind.fromWire(json['kind']),
       label: json['label'] is String ? json['label'] as String : null,
       name: json['name'] is String ? json['name'] as String : null,
+      path: json['path'] is String ? json['path'] as String : null,
+      signer: json['signer'] is String ? json['signer'] as String : null,
+      sha256: json['sha256'] is String ? json['sha256'] as String : null,
       minVersion: json['min_version'] is String
           ? json['min_version'] as String
+          : null,
+      registryValueName: json['registry_value_name'] is String
+          ? json['registry_value_name'] as String
+          : null,
+      registryOp: _parseRegistryOp(json['registry_op']),
+      registryExpected: json['registry_expected'] is String
+          ? json['registry_expected'] as String
+          : null,
+      serviceState: _parseServiceState(json['service_state']),
+      profileId: json['profile_id'] is String
+          ? json['profile_id'] as String
           : null,
     );
   }
 }
 
+/// Computes the canonical `cc_<16 hex>` identifier matching Core's
+/// `CustomCheckCondition::canonical_probe_id()` byte-for-byte, or `null` when
+/// [check.kind] is unspecified.
+String? canonicalProbeId(PostureCustomCheck check) {
+  final kindStr = switch (check.kind) {
+    PostureCustomCheckKind.process => 'process',
+    PostureCustomCheckKind.fileExists => 'file_exists',
+    PostureCustomCheckKind.fileHash => 'file_hash',
+    PostureCustomCheckKind.fileVersion => 'file_version',
+    PostureCustomCheckKind.registry => 'registry',
+    PostureCustomCheckKind.service => 'service',
+    PostureCustomCheckKind.application => 'application',
+    PostureCustomCheckKind.configProfile => 'config_profile',
+    PostureCustomCheckKind.unspecified => null,
+  };
+  if (kindStr == null) return null;
+
+  final out = BytesBuilder(copy: false);
+  out.add(utf8.encode(kindStr));
+  for (final field in [
+    check.name,
+    check.path,
+    check.signer,
+    check.sha256,
+    check.minVersion,
+    check.registryValueName,
+    check.registryOp,
+    check.registryExpected,
+    check.serviceState,
+    check.profileId,
+  ]) {
+    out.addByte(0x1f);
+    if (field != null) {
+      out.add(utf8.encode(field));
+    }
+  }
+  final hexDigest = sha256.convert(out.toBytes()).toString();
+  return 'cc_${hexDigest.substring(0, 16)}';
+}
+
+class PostureCatalogProduct {
+  final String id;
+  final String name;
+  final List<String> processNames;
+  final List<String> serviceNames;
+  final List<String> installPaths;
+  final List<String> bundleIds;
+  final List<String> packageNames;
+  final List<String> linuxPackages;
+  final String? windowsSigner;
+  final String? macosTeamId;
+
+  const PostureCatalogProduct({
+    required this.id,
+    this.name = '',
+    this.processNames = const [],
+    this.serviceNames = const [],
+    this.installPaths = const [],
+    this.bundleIds = const [],
+    this.packageNames = const [],
+    this.linuxPackages = const [],
+    this.windowsSigner,
+    this.macosTeamId,
+  });
+
+  static List<String> _stringList(Object? raw) => raw is List
+      ? raw.whereType<String>().toList(growable: false)
+      : const <String>[];
+
+  static PostureCatalogProduct? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final id = json['id'];
+    if (id is! String || id.isEmpty) return null;
+    return PostureCatalogProduct(
+      id: id,
+      name: json['name'] is String ? json['name'] as String : '',
+      processNames: _stringList(json['process_names']),
+      serviceNames: _stringList(json['service_names']),
+      installPaths: _stringList(json['install_paths']),
+      bundleIds: _stringList(json['bundle_ids']),
+      packageNames: _stringList(json['package_names']),
+      linuxPackages: _stringList(json['linux_packages']),
+      windowsSigner: json['windows_signer'] is String
+          ? json['windows_signer'] as String
+          : null,
+      macosTeamId: json['macos_team_id'] is String
+          ? json['macos_team_id'] as String
+          : null,
+    );
+  }
+}
+
+/// Computes the canonical lowercase 64-char hex SHA-256 digest of
+/// [products] matching Core's `catalog::catalog_digest()` byte-for-byte.
+String computeCatalogDigest(List<PostureCatalogProduct> products) {
+  final sorted = products.toList()..sort((a, b) => _compareUtf8(a.id, b.id));
+  final deduped = <PostureCatalogProduct>[];
+  for (final p in sorted) {
+    if (deduped.isEmpty || deduped.last.id != p.id) {
+      deduped.add(p);
+    }
+  }
+
+  final out = BytesBuilder(copy: false);
+  for (var idx = 0; idx < deduped.length; idx++) {
+    if (idx > 0) out.addByte(0x1e);
+    final product = deduped[idx];
+    out.add(utf8.encode(product.id));
+    for (final list in [
+      product.processNames,
+      product.serviceNames,
+      product.installPaths,
+      product.bundleIds,
+      product.packageNames,
+      product.linuxPackages,
+    ]) {
+      final items = list.toList()..sort(_compareUtf8);
+      final unique = <String>[];
+      for (final item in items) {
+        if (unique.isEmpty || unique.last != item) {
+          unique.add(item);
+        }
+      }
+      out.addByte(0x1f);
+      for (var j = 0; j < unique.length; j++) {
+        if (j > 0) out.addByte(0x1d);
+        out.add(utf8.encode(unique[j]));
+      }
+    }
+    for (final opt in [product.windowsSigner, product.macosTeamId]) {
+      out.addByte(0x1f);
+      if (opt != null) {
+        out.add(utf8.encode(opt));
+      }
+    }
+  }
+  return sha256.convert(out.toBytes()).toString();
+}
+
 class PostureProbeConfig {
   final List<PostureCustomCheck> customChecks;
+  final List<PostureCatalogProduct> catalogProducts;
 
-  const PostureProbeConfig({this.customChecks = const []});
+  const PostureProbeConfig({
+    this.customChecks = const [],
+    this.catalogProducts = const [],
+  });
 
   static PostureProbeConfig? fromJson(Object? json) {
     if (json is! Map) return null;
@@ -123,7 +328,17 @@ class PostureProbeConfig {
               .whereType<PostureCustomCheck>()
               .toList()
         : const <PostureCustomCheck>[];
-    return PostureProbeConfig(customChecks: checks);
+    final rawCatalog = json['catalog_products'];
+    final catalogProducts = rawCatalog is List
+        ? rawCatalog
+              .map(PostureCatalogProduct.fromJson)
+              .whereType<PostureCatalogProduct>()
+              .toList()
+        : const <PostureCatalogProduct>[];
+    return PostureProbeConfig(
+      customChecks: checks,
+      catalogProducts: catalogProducts,
+    );
   }
 }
 
@@ -284,6 +499,7 @@ class DevicePostureFacts {
   final List<PostureWindowsAvStatus> windowsAvProducts;
   final String? catalogVersion;
   final int? avSignatureAgeDays;
+  final String? catalogDigest;
 
   /// Unix seconds, client clock.
   final int collectedAt;
@@ -310,6 +526,7 @@ class DevicePostureFacts {
     this.windowsAvProducts = const [],
     this.catalogVersion,
     this.avSignatureAgeDays,
+    this.catalogDigest,
   });
 
   /// Facts a phone cannot report reliably are never sent: kernel, firewall,
@@ -339,6 +556,7 @@ class DevicePostureFacts {
       'windows_av_products': windowsAvProducts.map((w) => w.toJson()).toList(),
     'catalog_version': ?catalogVersion,
     'av_signature_age_days': ?avSignatureAgeDays,
+    'catalog_digest': ?catalogDigest,
   };
 }
 
@@ -369,6 +587,7 @@ class PostureProbes {
 
   /// Pre-evaluated custom check results when probes were requested.
   final List<PostureCustomCheckResult> customCheckResults;
+  final String? catalogDigest;
 
   const PostureProbes({
     required this.os,
@@ -381,6 +600,7 @@ class PostureProbes {
     this.developerOptions,
     this.adb,
     this.customCheckResults = const [],
+    this.catalogDigest,
   });
 }
 
@@ -448,6 +668,7 @@ DevicePostureFacts buildPostureFacts(PostureProbes probes, DateTime now) {
         : null,
     adbEnabled: probes.os == PostureOs.android ? probes.adb : null,
     customCheckResults: probes.customCheckResults,
+    catalogDigest: probes.catalogDigest,
     collectedAt: now.toUtc().millisecondsSinceEpoch ~/ 1000,
   );
 }

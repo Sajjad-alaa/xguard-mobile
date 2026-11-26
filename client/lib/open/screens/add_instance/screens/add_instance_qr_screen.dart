@@ -51,11 +51,14 @@ class AddInstanceQrScreen extends HookConsumerWidget {
               return;
             }
             final instanceId = registrationResponse.instance.id;
-            final dbInstance = await db.managers.xguardInstances
-                .filter((row) => row.uuid.equals(instanceId))
-                .getSingleOrNull();
+            final existingInstances = await db.managers.xguardInstances.get();
+            final hasCollision = existingInstances.any(
+              (row) =>
+                  row.uuid == instanceId ||
+                  sameNormalizedProxyUrl(row.proxyUrl, url),
+            );
 
-            if (dbInstance != null) {
+            if (hasCollision) {
               talker.error(
                 "Register Instance failed! Instance is already registered.",
               );
