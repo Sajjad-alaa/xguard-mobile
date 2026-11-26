@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:mobile/data/client_identity.dart';
 import 'package:mobile/data/config_sync/config_sync.dart';
 import 'package:mobile/data/db/enums.dart';
+import 'package:mobile/data/fido2/protocol.dart';
 import 'package:mobile/data/proxy/config.dart';
 import 'package:mobile/data/proxy/enrollment.dart';
 import 'package:mobile/data/proxy/mfa.dart';
@@ -33,6 +34,37 @@ bool _isLoopbackHost(String host) {
   if (host.toLowerCase() == 'localhost') return true;
   final address = InternetAddress.tryParse(host);
   return address != null && address.isLoopback;
+}
+
+/// Validates that [targetUrl] is an HTTPS (or loopback HTTP) origin without
+/// credentials and shares the same registrable domain as the enrolled [proxyUrl].
+void validateInstanceMatchesProxy(String targetUrl, Uri proxyUrl) {
+  final Uri parsed;
+  try {
+    parsed = Uri.parse(targetUrl.trim());
+  } on FormatException {
+    throw const FormatException('Invalid instance URL');
+  }
+  validatedProxyUri(parsed, const []);
+  validatedProxyUri(proxyUrl, const []);
+  if (!sameRegistrableDomain(parsed, proxyUrl)) {
+    throw const FormatException(
+      'Instance URL domain does not match the server URL domain',
+    );
+  }
+}
+
+/// Checks whether [candidate] collides with an already enrolled [proxyUrl].
+bool sameNormalizedProxyUrl(String existingProxyUrl, Uri candidate) {
+  final trimmed = existingProxyUrl.trim();
+  final existingUri = Uri.tryParse(trimmed);
+  if (existingUri == null) return trimmed == candidate.toString();
+  try {
+    return validatedProxyUri(existingUri, const []).toString() ==
+        validatedProxyUri(candidate, const []).toString();
+  } on FormatException {
+    return trimmed == candidate.toString();
+  }
 }
 
 /// Resolves [suffix] against [url] only when [url] is HTTPS (or plain HTTP to a
@@ -573,6 +605,7 @@ class ProxyApi implements PostureReportTransport {
       ...enrollmentPathSegments,
       'start',
     ]);
+    final EnrollmentStartResponse parsed;
     try {
       final requestBody = data.toJson();
       final response = await _dio.postUri(
@@ -580,7 +613,7 @@ class ProxyApi implements PostureReportTransport {
         data: requestBody,
         options: Options(followRedirects: false, maxRedirects: 0),
       );
-      return EnrollmentStartResponse.fromJson(response.data);
+      parsed = EnrollmentStartResponse.fromJson(response.data);
     } on DioException catch (e) {
       if (e.response != null) {
         throw HttpException(
@@ -596,6 +629,8 @@ class ProxyApi implements PostureReportTransport {
         "Invalid JSON sent by start enrollment endpoint! Error: $e",
       );
     }
+    validateInstanceMatchesProxy(parsed.instance.url, url);
+    return parsed;
   }
 
   Future<CreateDeviceResponse> createDevice(
@@ -607,13 +642,14 @@ class ProxyApi implements PostureReportTransport {
       'create_device',
     ]);
 
+    final CreateDeviceResponse parsed;
     try {
       final response = await _dio.postUri(
         endpoint,
         data: data.toJson(),
         options: Options(followRedirects: false, maxRedirects: 0),
       );
-      return CreateDeviceResponse.fromJson(response.data);
+      parsed = CreateDeviceResponse.fromJson(response.data);
     } on DioException catch (e) {
       if (e.response != null) {
         throw HttpException(
@@ -629,6 +665,9 @@ class ProxyApi implements PostureReportTransport {
         "Invalid JSON sent by create device endpoint! Error: $e",
       );
     }
+    validateInstanceMatchesProxy(parsed.instance.url, url);
+    validateInstanceMatchesProxy(parsed.instance.proxyUrl, url);
+    return parsed;
   }
 
   Future<StartMfaResponse> startMfa(Uri url, StartMfaRequest data) async {

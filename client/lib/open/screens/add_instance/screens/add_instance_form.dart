@@ -193,10 +193,12 @@ Future<void> _handleSubmit(
     return;
   }
   final instanceId = enrolmentResponse.instance.id;
-  final dbInstance = await db.managers.xguardInstances
-      .filter((row) => row.uuid.equals(instanceId))
-      .getSingleOrNull();
-  if (dbInstance != null) {
+  final existingInstances = await db.managers.xguardInstances.get();
+  final hasCollision = existingInstances.any(
+    (row) =>
+        row.uuid == instanceId || sameNormalizedProxyUrl(row.proxyUrl, uri),
+  );
+  if (hasCollision) {
     toaster.showError(message: "Instance is already registered!");
     return;
   }

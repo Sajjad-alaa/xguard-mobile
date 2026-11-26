@@ -33,9 +33,15 @@ Future<void> removeInstanceSecrets({
   required String uuid,
   required int deviceId,
 }) async {
+  final mfaKey = mfaStorageKey(uuid, deviceId);
   await secureStorage.delete(key: wireguardKeyStorageKey(uuid, deviceId));
   await secureStorage.delete(key: tokenStorageKey(uuid, deviceId));
-  await secureStorage.delete(key: mfaStorageKey(uuid, deviceId));
+  await secureStorage.delete(key: mfaKey);
+  try {
+    await biometricSecureStorage.delete(key: mfaKey);
+  } catch (e) {
+    talker.warning("Failed to delete biometric MFA key: $e");
+  }
 }
 
 /// Shown when a restored database lacks `ThisDeviceOnly` keychain secrets,

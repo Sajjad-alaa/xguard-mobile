@@ -47,6 +47,10 @@ class NameDeviceScreen extends HookConsumerWidget {
     AppDatabase db,
     String name,
   ) async {
+    validateInstanceMatchesProxy(
+      screenData.startResponse.instance.url,
+      screenData.proxyUrl,
+    );
     final keyPair = await generateWireguardKeyPair();
     final createDeviceData = CreateDeviceRequest(
       name: name,
@@ -75,7 +79,7 @@ class NameDeviceScreen extends HookConsumerWidget {
           deviceId: deviceId,
           enterpriseEnabled: createResponse.instance.enterpriseEnabled,
           clientTrafficPolicy: drift.Value(createResponse.instance.getPolicy()),
-          proxyUrl: createResponse.instance.proxyUrl,
+          proxyUrl: screenData.proxyUrl.toString(),
           url: screenData.startResponse.instance.url,
           username: createResponse.instance.username,
           mfaKeysStored: false,

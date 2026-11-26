@@ -13,10 +13,35 @@ const _iosOptions = IOSOptions(
 /// `encryptedSharedPreferences` disabled as it is deprecated by the plugin.
 const _androidOptions = AndroidOptions();
 
-/// Storage for client secrets at rest (WireGuard keys, proxy tokens, MFA keys).
+/// Storage for client secrets at rest (WireGuard keys, proxy tokens).
 const secureStorage = FlutterSecureStorage(
   iOptions: _iosOptions,
   aOptions: _androidOptions,
+);
+
+/// iOS Keychain options enforcing currently enrolled biometrics before access.
+const biometricIosOptions = IOSOptions(
+  accountName: 'xguard_biometric_mfa',
+  accessibility: KeychainAccessibility.unlocked_this_device,
+  accessControlFlags: [AccessControlFlag.biometryCurrentSet],
+);
+
+/// Android KeyStore-backed options requiring Class 3 (strong) biometrics on access.
+AndroidOptions biometricAndroidOptions({String? prompt}) =>
+    AndroidOptions.biometric(
+      enforceBiometrics: true,
+      biometricType: AndroidBiometricType.strongBiometricOnly,
+      storageNamespace: 'xguard_biometric_mfa',
+      resetOnError: false,
+      biometricPromptTitle: prompt ?? 'Authenticate to connect',
+      biometricPromptSubtitle: 'Use biometrics to unlock your XGuard MFA key',
+      biometricPromptNegativeButton: 'Cancel',
+    );
+
+/// Keystore/Keychain biometric-gated storage for MFA authentication keys.
+final biometricSecureStorage = FlutterSecureStorage(
+  iOptions: biometricIosOptions,
+  aOptions: biometricAndroidOptions(),
 );
 
 const _initializedKey = 'secure_storage_initialized';
@@ -31,6 +56,7 @@ Future<void> initSecureStorage() async {
       // confirms a fresh install, so purge leftover secrets.
       talker.info("Fresh install, purging secrets of a previous installation");
       await secureStorage.deleteAll();
+      await biometricSecureStorage.deleteAll();
     } else {
       // Re-write legacy secrets to update accessibility class to `unlocked_this_device`.
       final stored = await secureStorage.readAll();

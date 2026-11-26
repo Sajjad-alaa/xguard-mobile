@@ -2,6 +2,7 @@ package local.xguard.mobile
 
 import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
@@ -264,16 +265,53 @@ class MainActivity : FlutterFragmentActivity() {
     private fun globalFlag(name: String): Boolean? =
         runCatching { Settings.Global.getInt(contentResolver, name, 0) != 0 }.getOrNull()
 
-    private fun installedApps(packages: List<String>): Map<String, String> {
-        val out = mutableMapOf<String, String>()
+    private fun installedApps(packages: List<String>): Map<String, Map<String, Any>> {
+        val out = mutableMapOf<String, Map<String, Any>>()
         val pm = packageManager ?: return out
         for (raw in packages.take(100)) {
             val pkg = raw.trim()
             if (pkg.isEmpty() || pkg.length > 255) continue
             runCatching {
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                } else {
+                    @Suppress("DEPRECATION")
+                    PackageManager.GET_SIGNATURES
+                }
                 @Suppress("DEPRECATION")
-                val info = pm.getPackageInfo(pkg, 0)
-                out[pkg] = info.versionName ?: ""
+                val info = pm.getPackageInfo(pkg, flags)
+                val signers = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val signingInfo = info.signingInfo
+                    if (signingInfo != null) {
+                        val certs = if (signingInfo.hasMultipleSigners()) {
+                            signingInfo.apkContentsSigners
+                        } else {
+                            signingInfo.signingCertificateHistory
+                        }
+                        if (certs != null) {
+                            for (cert in certs) {
+                                val digest = MessageDigest.getInstance("SHA-256")
+                                    .digest(cert.toByteArray())
+                                signers.add(digest.joinToString("") { "%02x".format(it) })
+                            }
+                        }
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val sigs = info.signatures
+                    if (sigs != null) {
+                        for (sig in sigs) {
+                            val digest = MessageDigest.getInstance("SHA-256")
+                                .digest(sig.toByteArray())
+                            signers.add(digest.joinToString("") { "%02x".format(it) })
+                        }
+                    }
+                }
+                out[pkg] = mapOf(
+                    "version" to (info.versionName ?: ""),
+                    "signers" to signers,
+                )
             }
         }
         return out

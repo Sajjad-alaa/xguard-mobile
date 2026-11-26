@@ -106,6 +106,75 @@ void main() {
           reason: url,
         );
       }
+      expect(
+        () => RelyingParty.forInstanceWithProxy(
+          'https://idp.evil.com/',
+          'https://edge.example.com/',
+        ),
+        throwsA(isA<Fido2ProtocolException>()),
+      );
+      expect(
+        RelyingParty.forInstanceWithProxy(
+          'https://auth.corp.example.co.uk/',
+          'https://edge.corp.example.co.uk/',
+        ),
+        const RelyingParty(
+          id: 'auth.corp.example.co.uk',
+          origin: 'https://auth.corp.example.co.uk',
+        ),
+      );
+    });
+
+    test('sameRegistrableDomain handles subdomains, two-label TLDs, loopback, IPs, and bare suffixes', () {
+      expect(
+        sameRegistrableDomain(
+          Uri.parse('https://core.example.com'),
+          Uri.parse('https://edge.example.com'),
+        ),
+        isTrue,
+      );
+      expect(
+        sameRegistrableDomain(
+          Uri.parse('https://core.corp.co.uk'),
+          Uri.parse('https://edge.corp.example.co.uk'),
+        ),
+        isFalse,
+      );
+      expect(
+        sameRegistrableDomain(
+          Uri.parse('https://core.corp.co.uk'),
+          Uri.parse('https://edge.corp.co.uk'),
+        ),
+        isTrue,
+      );
+      expect(
+        sameRegistrableDomain(
+          Uri.parse('https://co.uk'),
+          Uri.parse('https://co.uk'),
+        ),
+        isFalse,
+      );
+      expect(
+        sameRegistrableDomain(
+          Uri.parse('http://localhost:8080'),
+          Uri.parse('http://127.0.0.1:9000'),
+        ),
+        isTrue,
+      );
+      expect(
+        sameRegistrableDomain(
+          Uri.parse('https://10.0.0.1'),
+          Uri.parse('https://10.0.0.2'),
+        ),
+        isFalse,
+      );
+      expect(
+        sameRegistrableDomain(
+          Uri.parse('https://a.example.com'),
+          Uri.parse('https://b.other.com'),
+        ),
+        isFalse,
+      );
     });
   });
 

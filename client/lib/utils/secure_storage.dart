@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ed25519_edwards/ed25519_edwards.dart' as ed;
 import 'package:flutter/services.dart';
@@ -51,21 +52,53 @@ SecureInstanceStorage _generateInstanceStorage() {
   return SecureInstanceStorage(privateKey: privateKey, publicKey: publicKey);
 }
 
+bool _isBiometricCancel(PlatformException e) {
+  final haystack = '${e.code} ${e.message ?? ''}'.toLowerCase();
+  return haystack.contains('cancel') ||
+      haystack.contains('usercancel') ||
+      haystack.contains('-128') ||
+      haystack.contains('biometric_cancelled') ||
+      haystack.contains('error_user_canceled') ||
+      haystack.contains('error_negative_button');
+}
+
 Future<SecureInstanceStorage> createBiometricStorage(
   String storageKey, {
   String? prompt,
 }) async {
-  final auth = LocalAuthentication();
-  if (await auth.authenticate(
-    localizedReason: prompt ?? "Authenticate to proceed",
-    biometricOnly: true,
-  )) {
-    final instanceStorage = _generateInstanceStorage();
-    final serializedStorage = jsonEncode(instanceStorage.toJson());
-    await secureStorage.write(key: storageKey, value: serializedStorage);
-    return instanceStorage;
+  final reason = prompt ?? "Authenticate to proceed";
+  // On non-Android platforms (iOS), Keychain ACL gates reads rather than writes,
+  // so verify biometrics upfront via LocalAuthentication before storing the key.
+  if (!Platform.isAndroid) {
+    final auth = LocalAuthentication();
+    if (!await auth.authenticate(
+      localizedReason: reason,
+      biometricOnly: true,
+    )) {
+      throw const UserCanceledAuth();
+    }
   }
-  throw UserCanceledAuth();
+  final instanceStorage = _generateInstanceStorage();
+  final serializedStorage = jsonEncode(instanceStorage.toJson());
+  try {
+    await biometricSecureStorage.write(
+      key: storageKey,
+      value: serializedStorage,
+      iOptions: biometricIosOptions,
+      aOptions: biometricAndroidOptions(prompt: reason),
+    );
+  } on PlatformException catch (e) {
+    if (_isBiometricCancel(e)) {
+      throw const UserCanceledAuth();
+    }
+    rethrow;
+  }
+  try {
+    await secureStorage.delete(key: storageKey);
+  } catch (e) {
+    talker.warning("Failed to clear legacy biometric storage entry: $e");
+  }
+  return instanceStorage;
 }
 
 Future<SecureInstanceStorage> getBiometricInstanceStorage(
@@ -73,13 +106,45 @@ Future<SecureInstanceStorage> getBiometricInstanceStorage(
   String? prompt,
 }) async {
   final message = prompt ?? "Authenticate to connect";
-  final auth = LocalAuthentication();
-  if (await auth.authenticate(localizedReason: message, biometricOnly: true)) {
-    final storeRawData = await secureStorage.read(key: storageKey);
-    if (storeRawData != null) {
-      return SecureInstanceStorage.fromJson(jsonDecode(storeRawData));
+  String? storeRawData;
+  try {
+    storeRawData = await biometricSecureStorage.read(
+      key: storageKey,
+      iOptions: biometricIosOptions,
+      aOptions: biometricAndroidOptions(prompt: message),
+    );
+  } on PlatformException catch (e) {
+    if (_isBiometricCancel(e)) {
+      throw const UserCanceledAuth();
     }
+    rethrow;
+  }
+  if (storeRawData != null) {
+    return SecureInstanceStorage.fromJson(jsonDecode(storeRawData));
+  }
+
+  // Legacy migration fallback for keys stored before keystore access control.
+  final legacyRaw = await secureStorage.read(key: storageKey);
+  if (legacyRaw == null) {
     throw Exception("Instance storage not found");
   }
-  throw UserCanceledAuth();
+  final auth = LocalAuthentication();
+  if (!await auth.authenticate(localizedReason: message, biometricOnly: true)) {
+    throw const UserCanceledAuth();
+  }
+  try {
+    await biometricSecureStorage.write(
+      key: storageKey,
+      value: legacyRaw,
+      iOptions: biometricIosOptions,
+      aOptions: biometricAndroidOptions(prompt: message),
+    );
+    await secureStorage.delete(key: storageKey);
+  } on PlatformException catch (e) {
+    if (_isBiometricCancel(e)) {
+      throw const UserCanceledAuth();
+    }
+    talker.warning("Failed to migrate legacy biometric key to keystore ACL: $e");
+  }
+  return SecureInstanceStorage.fromJson(jsonDecode(legacyRaw));
 }

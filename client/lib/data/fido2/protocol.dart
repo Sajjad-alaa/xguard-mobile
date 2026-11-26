@@ -73,6 +73,118 @@ Uint8List clientDataHash(ClientDataType type, String challenge, String origin) =
       sha256.convert(clientDataJson(type, challenge, origin)).bytes,
     );
 
+/// Two-label public suffixes matching the desktop client (`proxy.rs`).
+const Set<String> _twoLabelPublicSuffixes = {
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.nz',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'com.br',
+  'com.cn',
+  'com.mx',
+  'co.in',
+  'co.za',
+  'com.sg',
+  'com.hk',
+  'com.tw',
+  'com.tr',
+  'com.ar',
+  'co.kr',
+  'com.pl',
+  'com.ua',
+  'com.my',
+  'com.ph',
+  'co.id',
+  'co.il',
+  'com.eg',
+  'com.sa',
+  'com.ae',
+  'com.ng',
+  'com.pk',
+  'com.vn',
+  'co.th',
+};
+
+String _normalizeHost(String host) {
+  var h = host.trim().toLowerCase().replaceAll(RegExp(r'\.+$'), '');
+  if (h.startsWith('[') && h.endsWith(']') && h.length >= 2) {
+    h = h.substring(1, h.length - 1);
+  }
+  return h;
+}
+
+bool _isLoopbackHost(String normalizedHost) {
+  if (normalizedHost == 'localhost') return true;
+  final addr = InternetAddress.tryParse(normalizedHost);
+  return addr != null && addr.isLoopback;
+}
+
+String? _registrableDomain(String normalizedHost) {
+  if (normalizedHost.isEmpty ||
+      _isIpAddress(normalizedHost) ||
+      !_asciiDomain.hasMatch(normalizedHost)) {
+    return null;
+  }
+  if (normalizedHost == 'localhost') return 'localhost';
+  final labels = normalizedHost
+      .split('.')
+      .where((l) => l.isNotEmpty)
+      .toList(growable: false);
+  if (labels.length < 2) return null;
+  final lastTwo = '${labels[labels.length - 2]}.${labels.last}';
+  if (_twoLabelPublicSuffixes.contains(lastTwo)) {
+    if (labels.length < 3) return null;
+    return '${labels[labels.length - 3]}.$lastTwo';
+  }
+  return lastTwo;
+}
+
+/// Returns `true` when [a] and [b] share the same registrable domain (eTLD+1),
+/// treating loopback hosts equivalently and requiring exact equality for IPs.
+/// Rejects bare public suffixes (`co.uk`) and single-label non-localhost hosts.
+bool sameRegistrableDomain(Uri a, Uri b) {
+  final hostA = _normalizeHost(a.host);
+  final hostB = _normalizeHost(b.host);
+  if (hostA.isEmpty || hostB.isEmpty) return false;
+  if (_isLoopbackHost(hostA) && _isLoopbackHost(hostB)) return true;
+  if (_isIpAddress(hostA) || _isIpAddress(hostB)) return hostA == hostB;
+  final regA = _registrableDomain(hostA);
+  final regB = _registrableDomain(hostB);
+  return regA != null && regA == regB;
+}
+
+Uri _parseValidatedHttpOrigin(String rawUrl, String label) {
+  final Uri uri;
+  try {
+    uri = Uri.parse(rawUrl.trim());
+  } on FormatException {
+    throw Fido2ProtocolException('the $label URL is invalid');
+  }
+  if (uri.userInfo.isNotEmpty) {
+    throw Fido2ProtocolException(
+      'the $label URL must not contain credentials',
+    );
+  }
+  if (uri.scheme != 'https' && uri.scheme != 'http') {
+    throw Fido2ProtocolException('the $label URL is not HTTP(S)');
+  }
+  final host = _normalizeHost(uri.host);
+  if (uri.scheme == 'http' && !_isLoopbackHost(host)) {
+    throw Fido2ProtocolException('the $label URL must use HTTPS');
+  }
+  if (host.isEmpty) {
+    throw Fido2ProtocolException('the $label URL has no host');
+  }
+  return uri;
+}
+
 /// The relying party and origin of an XGuard instance: its domain and its URL's
 /// origin. Always derived from the instance URL the device enrolled with, never
 /// from anything Edge sends, so a key only ever signs for that instance.
@@ -83,24 +195,8 @@ class RelyingParty {
   const RelyingParty({required this.id, required this.origin});
 
   factory RelyingParty.forInstance(String instanceUrl) {
-    final Uri uri;
-    try {
-      uri = Uri.parse(instanceUrl.trim());
-    } on FormatException {
-      throw const Fido2ProtocolException('the instance URL is invalid');
-    }
-    if (uri.userInfo.isNotEmpty) {
-      throw const Fido2ProtocolException(
-        'the instance URL must not contain credentials',
-      );
-    }
-    if (uri.scheme != 'https' && uri.scheme != 'http') {
-      throw const Fido2ProtocolException('the instance URL is not HTTP(S)');
-    }
-    final host = uri.host.toLowerCase();
-    if (uri.scheme == 'http' && host != 'localhost') {
-      throw const Fido2ProtocolException('the instance URL must use HTTPS');
-    }
+    final uri = _parseValidatedHttpOrigin(instanceUrl, 'instance');
+    final host = _normalizeHost(uri.host);
     if (host.isEmpty || _isIpAddress(host)) {
       throw const Fido2ProtocolException(
         'the instance URL has no domain name',
@@ -118,6 +214,23 @@ class RelyingParty {
         ? '${uri.scheme}://$host:${uri.port}'
         : '${uri.scheme}://$host';
     return RelyingParty(id: host, origin: origin);
+  }
+
+  /// Derives the relying party from [instanceUrl] while requiring it to share
+  /// the same registrable domain as the enrolled [proxyUrl].
+  factory RelyingParty.forInstanceWithProxy(
+    String instanceUrl,
+    String proxyUrl,
+  ) {
+    final rp = RelyingParty.forInstance(instanceUrl);
+    final instanceUri = _parseValidatedHttpOrigin(instanceUrl, 'instance');
+    final proxyUri = _parseValidatedHttpOrigin(proxyUrl, 'enrolled server');
+    if (!sameRegistrableDomain(instanceUri, proxyUri)) {
+      throw const Fido2ProtocolException(
+        'the instance URL domain does not match the enrolled server domain',
+      );
+    }
+    return rp;
   }
 
   @override
@@ -215,10 +328,13 @@ class AssertionRequest {
 
   factory AssertionRequest.build({
     required String instanceUrl,
+    String? proxyUrl,
     required String challenge,
     required List<String> credentialIds,
   }) {
-    final rp = RelyingParty.forInstance(instanceUrl);
+    final rp = proxyUrl != null
+        ? RelyingParty.forInstanceWithProxy(instanceUrl, proxyUrl)
+        : RelyingParty.forInstance(instanceUrl);
     validateChallenge(challenge);
     final ids = decodeCredentialIds(credentialIds);
     return AssertionRequest._(

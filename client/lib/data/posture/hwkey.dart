@@ -317,6 +317,7 @@ String canonicalFactsDigest(DevicePostureFacts facts) {
   }
   if (facts.catalogVersion case final v?) _writeStringField(out, 32, v);
   if (facts.avSignatureAgeDays case final v?) _writeVarintField(out, 33, v);
+  if (facts.catalogDigest case final v?) _writeStringField(out, 34, v);
 
   return sha256.convert(out.toBytes()).toString();
 }

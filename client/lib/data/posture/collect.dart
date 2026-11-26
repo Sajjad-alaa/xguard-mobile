@@ -34,10 +34,50 @@ Future<bool?> _iosPasscodeSet() => LocalAuthentication().isDeviceSupported();
 Future<Map<Object?, Object?>?> _iosFacts() =>
     _postureChannel.invokeMapMethod<Object?, Object?>('facts');
 
-Future<Map<String, String>?> _installedApps(List<String> packages) =>
-    _postureChannel.invokeMapMethod<String, String>('installedApps', {
-      'packages': packages,
-    });
+class InstalledAppInfo {
+  final String version;
+  final List<String> signerDigests;
+
+  const InstalledAppInfo({
+    required this.version,
+    this.signerDigests = const [],
+  });
+}
+
+Future<Map<String, InstalledAppInfo>?> _installedApps(
+  List<String> packages,
+) async {
+  final raw = await _postureChannel.invokeMapMethod<Object?, Object?>(
+    'installedApps',
+    {'packages': packages},
+  );
+  if (raw == null) return null;
+  final out = <String, InstalledAppInfo>{};
+  for (final entry in raw.entries) {
+    final pkg = entry.key;
+    if (pkg is! String || pkg.isEmpty) continue;
+    final val = entry.value;
+    if (val is String) {
+      out[pkg] = InstalledAppInfo(version: val);
+    } else if (val is Map) {
+      final version = val['version'] is String ? val['version'] as String : '';
+      final rawSigners = val['signers'];
+      final signers = rawSigners is List
+          ? rawSigners.whereType<String>().toList(growable: false)
+          : const <String>[];
+      out[pkg] = InstalledAppInfo(version: version, signerDigests: signers);
+    }
+  }
+  return out;
+}
+
+String _normalizeCertDigest(String raw) {
+  var s = raw.trim();
+  if (s.toLowerCase().startsWith('sha256:')) {
+    s = s.substring(7);
+  }
+  return s.replaceAll(RegExp(r'[:\s]'), '').toLowerCase();
+}
 
 /// Evaluates custom posture checks on mobile. Only Android `APPLICATION` checks
 /// (declared in `AndroidManifest.xml` `<queries>`) are supported; iOS and all
@@ -45,10 +85,17 @@ Future<Map<String, String>?> _installedApps(List<String> packages) =>
 List<PostureCustomCheckResult> evaluateMobileCustomChecks({
   required PostureOs os,
   required List<PostureCustomCheck> checks,
-  Map<String, String>? installedApps,
+  Map<String, InstalledAppInfo>? installedApps,
 }) {
   if (checks.isEmpty) return const [];
   return checks.map((check) {
+    final expectedId = canonicalProbeId(check);
+    if (expectedId == null || check.id != expectedId) {
+      return PostureCustomCheckResult(
+        id: check.id,
+        outcome: PostureCheckOutcome.unknown,
+      );
+    }
     if (os != PostureOs.android ||
         check.kind != PostureCustomCheckKind.application ||
         installedApps == null) {
@@ -64,16 +111,35 @@ List<PostureCustomCheckResult> evaluateMobileCustomChecks({
         outcome: PostureCheckOutcome.unknown,
       );
     }
-    final actualVer = installedApps[pkg];
-    if (actualVer == null) {
+    final app = installedApps[pkg];
+    if (app == null) {
       return PostureCustomCheckResult(
         id: check.id,
         outcome: PostureCheckOutcome.falseOutcome,
       );
     }
+    final requiredSigner = check.signer?.trim();
+    if (requiredSigner != null && requiredSigner.isNotEmpty) {
+      final expectedHex = _normalizeCertDigest(requiredSigner);
+      if (expectedHex.isEmpty || app.signerDigests.isEmpty) {
+        return PostureCustomCheckResult(
+          id: check.id,
+          outcome: PostureCheckOutcome.unknown,
+        );
+      }
+      final matched = app.signerDigests.any(
+        (d) => _normalizeCertDigest(d) == expectedHex,
+      );
+      if (!matched) {
+        return PostureCustomCheckResult(
+          id: check.id,
+          outcome: PostureCheckOutcome.falseOutcome,
+        );
+      }
+    }
     final minVer = check.minVersion?.trim();
     if (minVer != null && minVer.isNotEmpty) {
-      final ok = dottedVersionAtLeast(actualVer, minVer);
+      final ok = dottedVersionAtLeast(app.version, minVer);
       if (ok == null) {
         return PostureCustomCheckResult(
           id: check.id,
@@ -85,13 +151,11 @@ List<PostureCustomCheckResult> evaluateMobileCustomChecks({
         outcome: ok
             ? PostureCheckOutcome.trueOutcome
             : PostureCheckOutcome.falseOutcome,
-        matchedDetail: ok && actualVer.isNotEmpty ? actualVer : null,
       );
     }
     return PostureCustomCheckResult(
       id: check.id,
       outcome: PostureCheckOutcome.trueOutcome,
-      matchedDetail: actualVer.isNotEmpty ? actualVer : pkg,
     );
   }).toList();
 }
@@ -127,7 +191,7 @@ Future<DevicePostureFacts> collectPostureFacts({
   bool? managed;
   bool? developerOptions;
   bool? adb;
-  Map<String, String>? installedApps;
+  Map<String, InstalledAppInfo>? installedApps;
   final requestedPackages = (probes?.customChecks ?? const [])
       .where((c) => c.kind == PostureCustomCheckKind.application)
       .map((c) => (c.name ?? '').trim())
@@ -158,6 +222,10 @@ Future<DevicePostureFacts> collectPostureFacts({
     checks: probes?.customChecks ?? const [],
     installedApps: installedApps,
   );
+  final catalogDigest =
+      (probes != null && probes.catalogProducts.isNotEmpty)
+      ? computeCatalogDigest(probes.catalogProducts)
+      : null;
 
   return buildPostureFacts(
     PostureProbes(
@@ -171,6 +239,7 @@ Future<DevicePostureFacts> collectPostureFacts({
       developerOptions: developerOptions,
       adb: adb,
       customCheckResults: customResults,
+      catalogDigest: catalogDigest,
     ),
     now(),
   );
