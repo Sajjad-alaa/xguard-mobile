@@ -455,4 +455,30 @@ void main() {
     expect(canonicalFactsDigest(withOtherSigAge), isNot(baseDigest));
     expect(canonicalFactsDigest(withOtherDigest), isNot(rev4Digest));
   });
+
+  test('HardwareKeyAttestation.fromMap parses Apple App Attest with empty certificateChainB64', () {
+    final apple = HardwareKeyAttestation.fromMap({
+      'format': 'apple_app_attest',
+      'certificateChainB64': <String>[],
+      'attestationObjectB64': 'o2NmbXRvYXBwbGUtYXBwYXR0ZXN0',
+    });
+    expect(apple, isNotNull);
+    expect(apple!.format, 'apple_app_attest');
+    expect(apple.certificateChainB64, isEmpty);
+    expect(apple.attestationObjectB64, 'o2NmbXRvYXBwbGUtYXBwYXR0ZXN0');
+    expect(apple.toJson(), {
+      'format': 'apple_app_attest',
+      'certificate_chain_b64': <String>[],
+      'attestation_object_b64': 'o2NmbXRvYXBwbGUtYXBwYXR0ZXN0',
+    });
+
+    // Rejects missing object AND empty chain.
+    expect(
+      HardwareKeyAttestation.fromMap({
+        'format': 'apple_app_attest',
+        'certificateChainB64': <String>[],
+      }),
+      isNull,
+    );
+  });
 }

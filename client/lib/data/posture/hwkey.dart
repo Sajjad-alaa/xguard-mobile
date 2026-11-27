@@ -109,15 +109,18 @@ class HardwareKeyAttestation {
   static HardwareKeyAttestation? fromMap(Object? raw) {
     if (raw is! Map) return null;
     final format = raw['format'];
+    if (format is! String || format.isEmpty) return null;
     final chainRaw = raw['certificateChainB64'];
-    if (format is! String || format.isEmpty || chainRaw is! List) return null;
-    final chain = chainRaw.whereType<String>().toList(growable: false);
-    if (chain.isEmpty) return null;
+    final chain = chainRaw is List
+        ? chainRaw.whereType<String>().where((s) => s.isNotEmpty).toList(growable: false)
+        : const <String>[];
     final obj = raw['attestationObjectB64'];
+    final attestationObjectB64 = obj is String && obj.isNotEmpty ? obj : null;
+    if (chain.isEmpty && attestationObjectB64 == null) return null;
     return HardwareKeyAttestation(
       format: format,
       certificateChainB64: chain,
-      attestationObjectB64: obj is String && obj.isNotEmpty ? obj : null,
+      attestationObjectB64: attestationObjectB64,
     );
   }
 }
