@@ -46,6 +46,9 @@ class MfaStepFlow implements MfaStepHost {
   /// The core's URL, whose host is the relying party id keys are registered
   /// under. Not [proxyUrl].
   final String instanceUrl;
+
+  /// The instance host the user confirmed for security keys at enrollment.
+  final String? fido2ConfirmedHost;
   final String? secureStorageKey;
   final String? openidDisplayName;
   final OpenIdProvider? openidProvider;
@@ -65,6 +68,7 @@ class MfaStepFlow implements MfaStepHost {
     required this.controller,
     required this.proxyUrl,
     required this.instanceUrl,
+    this.fido2ConfirmedHost,
     this.secureStorageKey,
     this.openidDisplayName,
     this.openidProvider,
@@ -172,6 +176,7 @@ class MfaStepFlow implements MfaStepHost {
       host: this,
       instanceUrl: instanceUrl,
       proxyUrl: proxyUrl,
+      confirmedHost: fido2ConfirmedHost,
     ),
     MfaMethod.radius => MfaRadiusScreen(host: this),
   };

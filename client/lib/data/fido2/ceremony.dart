@@ -157,7 +157,8 @@ class Fido2CeremonyRunner {
 
   Future<Fido2Outcome> run({
     required String instanceUrl,
-    String? proxyUrl,
+    required String proxyUrl,
+    String? confirmedHost,
     required String challenge,
     required List<String> credentialIds,
     required String? pin,
@@ -182,6 +183,7 @@ class Fido2CeremonyRunner {
       request = AssertionRequest.build(
         instanceUrl: instanceUrl,
         proxyUrl: proxyUrl,
+        confirmedHost: confirmedHost,
         challenge: challenge,
         credentialIds: credentialIds,
       );

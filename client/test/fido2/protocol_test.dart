@@ -113,15 +113,98 @@ void main() {
         ),
         throwsA(isA<Fido2ProtocolException>()),
       );
+      // Another host of the same domain needs the user's confirmation.
+      expect(
+        () => RelyingParty.forInstanceWithProxy(
+          'https://auth.corp.example.co.uk/',
+          'https://edge.corp.example.co.uk/',
+        ),
+        throwsA(isA<Fido2ProtocolException>()),
+      );
       expect(
         RelyingParty.forInstanceWithProxy(
           'https://auth.corp.example.co.uk/',
           'https://edge.corp.example.co.uk/',
+          confirmedHost: 'auth.corp.example.co.uk',
         ),
         const RelyingParty(
           id: 'auth.corp.example.co.uk',
           origin: 'https://auth.corp.example.co.uk',
         ),
+      );
+    });
+
+    // Same vectors as `fido2_rp_host_is_the_exact_enrolled_or_confirmed_host`
+    // in the desktop client's core/src/proxy.rs.
+    test('fido2RpHost is the exact enrolled or confirmed host', () {
+      expect(
+        fido2RpHost('https://vpn.corp.example/', 'https://VPN.corp.example./x'),
+        'vpn.corp.example',
+      );
+      for (final instance in [
+        'https://core.corp.example/',
+        'https://idp.corp.example/',
+        'https://login.microsoftonline.com/',
+        'https://corp.example.evil.com/',
+        'https://evil.co.uk/',
+      ]) {
+        expect(
+          () => fido2RpHost(instance, 'https://vpn.corp.example/'),
+          throwsA(isA<Fido2ProtocolException>()),
+          reason: instance,
+        );
+      }
+      expect(
+        fido2RpHost(
+          'https://core.corp.example/',
+          'https://vpn.corp.example/',
+          confirmedHost: 'Core.Corp.Example.',
+        ),
+        'core.corp.example',
+      );
+      expect(
+        () => fido2RpHost(
+          'https://idp.corp.example/',
+          'https://vpn.corp.example/',
+          confirmedHost: 'core.corp.example',
+        ),
+        throwsA(isA<Fido2ProtocolException>()),
+      );
+      for (final pair in [
+        ['http://vpn.corp.example/', 'http://vpn.corp.example/'],
+        ['https://10.0.0.1/', 'https://10.0.0.1/'],
+        ['https://u:p@vpn.corp.example/', 'https://vpn.corp.example/'],
+      ]) {
+        expect(
+          () => fido2RpHost(pair[0], pair[1]),
+          throwsA(isA<Fido2ProtocolException>()),
+          reason: pair.join(' '),
+        );
+      }
+      expect(
+        fido2RpHost('http://localhost:8000/', 'http://127.0.0.1:8080/'),
+        'localhost',
+      );
+      expect(
+        fido2HostToConfirm(
+          'https://core.corp.example/',
+          'https://vpn.corp.example/',
+        ),
+        'core.corp.example',
+      );
+      expect(
+        fido2HostToConfirm(
+          'https://vpn.corp.example/a',
+          'https://vpn.corp.example/',
+        ),
+        isNull,
+      );
+      expect(
+        fido2HostToConfirm(
+          'http://core.corp.example/',
+          'https://vpn.corp.example/',
+        ),
+        isNull,
       );
     });
 
@@ -233,6 +316,7 @@ void main() {
   group('assertion request and answer', () {
     AssertionRequest request() => AssertionRequest.build(
       instanceUrl: 'https://xguard.example.com',
+      proxyUrl: 'https://xguard.example.com/edge',
       challenge: 'q83vEjRWeJA-_q83vEjRWeJA',
       credentialIds: ['AQID', 'BAUG'],
     );
