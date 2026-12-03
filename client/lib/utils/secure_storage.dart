@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ed25519_edwards/ed25519_edwards.dart' as ed;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:mobile/data/proxy/mfa.dart';
@@ -124,27 +125,60 @@ Future<SecureInstanceStorage> getBiometricInstanceStorage(
   }
 
   // Legacy migration fallback for keys stored before keystore access control.
-  final legacyRaw = await secureStorage.read(key: storageKey);
+  return migrateLegacyBiometricKey(
+    readLegacy: () => secureStorage.read(key: storageKey),
+    writeGated: (value) => biometricSecureStorage.write(
+      key: storageKey,
+      value: value,
+      iOptions: biometricIosOptions,
+      aOptions: biometricAndroidOptions(prompt: message),
+    ),
+    readGated: () => biometricSecureStorage.read(
+      key: storageKey,
+      iOptions: biometricIosOptions,
+      aOptions: biometricAndroidOptions(prompt: message),
+    ),
+    deleteLegacy: () => secureStorage.delete(key: storageKey),
+  );
+}
+
+/// Moves a key stored before keystore access control into the biometric-gated
+/// store and returns it only as read back through that store, so the user
+/// authenticates with the platform keystore (Android `KeyStore` user
+/// authentication, iOS Keychain access control), not with a prompt in Dart
+/// that a hooked app could skip. The legacy copy is deleted only after the
+/// gated read succeeded; if migration fails nothing is returned.
+@visibleForTesting
+Future<SecureInstanceStorage> migrateLegacyBiometricKey({
+  required Future<String?> Function() readLegacy,
+  required Future<void> Function(String value) writeGated,
+  required Future<String?> Function() readGated,
+  required Future<void> Function() deleteLegacy,
+}) async {
+  final legacyRaw = await readLegacy();
   if (legacyRaw == null) {
     throw Exception("Instance storage not found");
   }
-  final auth = LocalAuthentication();
-  if (!await auth.authenticate(localizedReason: message, biometricOnly: true)) {
-    throw const UserCanceledAuth();
-  }
+  final String? gatedRaw;
   try {
-    await biometricSecureStorage.write(
-      key: storageKey,
-      value: legacyRaw,
-      iOptions: biometricIosOptions,
-      aOptions: biometricAndroidOptions(prompt: message),
-    );
-    await secureStorage.delete(key: storageKey);
+    await writeGated(legacyRaw);
+    gatedRaw = await readGated();
   } on PlatformException catch (e) {
     if (_isBiometricCancel(e)) {
       throw const UserCanceledAuth();
     }
-    talker.warning("Failed to migrate legacy biometric key to keystore ACL: $e");
+    talker.warning(
+      "Failed to migrate legacy biometric key to keystore ACL: $e",
+    );
+    rethrow;
   }
-  return SecureInstanceStorage.fromJson(jsonDecode(legacyRaw));
+  if (gatedRaw == null || gatedRaw != legacyRaw) {
+    throw Exception("Failed to migrate the biometric key to the keystore");
+  }
+  try {
+    await deleteLegacy();
+  } catch (e) {
+    talker.warning("Failed to clear legacy biometric storage entry: $e");
+  }
+  return SecureInstanceStorage.fromJson(jsonDecode(gatedRaw));
 }
