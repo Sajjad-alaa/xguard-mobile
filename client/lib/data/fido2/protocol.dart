@@ -68,10 +68,13 @@ Uint8List clientDataJson(
 }
 
 /// `SHA-256(clientData)`, the value handed to the key with CTAP2.
-Uint8List clientDataHash(ClientDataType type, String challenge, String origin) =>
-    Uint8List.fromList(
-      sha256.convert(clientDataJson(type, challenge, origin)).bytes,
-    );
+Uint8List clientDataHash(
+  ClientDataType type,
+  String challenge,
+  String origin,
+) => Uint8List.fromList(
+  sha256.convert(clientDataJson(type, challenge, origin)).bytes,
+);
 
 /// Two-label public suffixes matching the desktop client (`proxy.rs`).
 const Set<String> _twoLabelPublicSuffixes = {
@@ -160,6 +163,64 @@ bool sameRegistrableDomain(Uri a, Uri b) {
   return regA != null && regA == regB;
 }
 
+/// Normalizes a host the user confirmed (`Core.Corp.Example.` ->
+/// `core.corp.example`).
+String normalizeConfirmedHost(String host) => _normalizeHost(host);
+
+/// The FIDO2 relying party ID (host) for an instance, bound to exactly what
+/// the user chose. Mirrors `fido2_rp_host` in the desktop client's
+/// `core/src/proxy.rs`, with the same test vectors:
+/// - the instance (Core) host equals the Edge host the user entered or
+///   confirmed ([proxyUrl]), or
+/// - it equals the host the user explicitly confirmed on the enrollment
+///   screen ([confirmedHost]), for deployments where Core and Edge differ.
+///
+/// Other hosts are refused, including other hosts of the same registrable
+/// domain. Both URLs must be HTTPS (or HTTP to loopback), and the relying
+/// party must be a domain name.
+String fido2RpHost(
+  String instanceUrl,
+  String proxyUrl, {
+  String? confirmedHost,
+}) {
+  final instanceUri = _parseValidatedHttpOrigin(instanceUrl, 'instance');
+  final proxyUri = _parseValidatedHttpOrigin(proxyUrl, 'enrolled server');
+  final host = _normalizeHost(instanceUri.host);
+  final proxyHost = _normalizeHost(proxyUri.host);
+  if (_isIpAddress(host) || !_asciiDomain.hasMatch(host)) {
+    throw const Fido2ProtocolException('the instance URL has no domain name');
+  }
+  if (host == proxyHost ||
+      (_isLoopbackHost(host) && _isLoopbackHost(proxyHost)) ||
+      (confirmedHost != null && _normalizeHost(confirmedHost) == host)) {
+    return host;
+  }
+  throw const Fido2ProtocolException(
+    'security keys are bound to the server you enrolled with; the instance '
+    'host was not confirmed at enrollment',
+  );
+}
+
+/// The instance host the user must confirm at enrollment before security
+/// keys may be used for it (it differs from the Edge host they entered);
+/// `null` when the hosts match or a URL is not trusted HTTP(S).
+String? fido2HostToConfirm(String instanceUrl, String proxyUrl) {
+  try {
+    fido2RpHost(instanceUrl, proxyUrl);
+    return null;
+  } on Fido2ProtocolException {
+    try {
+      final host = _normalizeHost(Uri.parse(instanceUrl.trim()).host);
+      fido2RpHost(instanceUrl, proxyUrl, confirmedHost: host);
+      return host;
+    } on Fido2ProtocolException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
 Uri _parseValidatedHttpOrigin(String rawUrl, String label) {
   final Uri uri;
   try {
@@ -216,18 +277,23 @@ class RelyingParty {
     return RelyingParty(id: host, origin: origin);
   }
 
-  /// Derives the relying party from [instanceUrl] while requiring it to share
-  /// the same registrable domain as the enrolled [proxyUrl].
+  /// Derives the relying party from [instanceUrl], bound to exactly the host
+  /// the user enrolled with ([proxyUrl]) or the instance host the user
+  /// confirmed at enrollment ([confirmedHost]); see [fido2RpHost].
   factory RelyingParty.forInstanceWithProxy(
     String instanceUrl,
-    String proxyUrl,
-  ) {
+    String proxyUrl, {
+    String? confirmedHost,
+  }) {
     final rp = RelyingParty.forInstance(instanceUrl);
-    final instanceUri = _parseValidatedHttpOrigin(instanceUrl, 'instance');
-    final proxyUri = _parseValidatedHttpOrigin(proxyUrl, 'enrolled server');
-    if (!sameRegistrableDomain(instanceUri, proxyUri)) {
+    final host = fido2RpHost(
+      instanceUrl,
+      proxyUrl,
+      confirmedHost: confirmedHost,
+    );
+    if (rp.id != host) {
       throw const Fido2ProtocolException(
-        'the instance URL domain does not match the enrolled server domain',
+        'the relying party differs from the enrolled server',
       );
     }
     return rp;
@@ -244,7 +310,9 @@ class RelyingParty {
   String toString() => 'RelyingParty($id, $origin)';
 }
 
-final _asciiDomain = RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.?$');
+final _asciiDomain = RegExp(
+  r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.?$',
+);
 
 /// URL parsers following WHATWG (as Rust's does) read a host whose last label
 /// is a number as an IPv4 address, so such hosts are refused here too.
@@ -328,13 +396,16 @@ class AssertionRequest {
 
   factory AssertionRequest.build({
     required String instanceUrl,
-    String? proxyUrl,
+    required String proxyUrl,
+    String? confirmedHost,
     required String challenge,
     required List<String> credentialIds,
   }) {
-    final rp = proxyUrl != null
-        ? RelyingParty.forInstanceWithProxy(instanceUrl, proxyUrl)
-        : RelyingParty.forInstance(instanceUrl);
+    final rp = RelyingParty.forInstanceWithProxy(
+      instanceUrl,
+      proxyUrl,
+      confirmedHost: confirmedHost,
+    );
     validateChallenge(challenge);
     final ids = decodeCredentialIds(credentialIds);
     return AssertionRequest._(

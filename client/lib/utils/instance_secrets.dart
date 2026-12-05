@@ -13,6 +13,33 @@ String tokenStorageKey(String uuid, int deviceId) => 'token-$uuid-$deviceId';
 
 String mfaStorageKey(String uuid, int deviceId) => 'mfa-$uuid-$deviceId';
 
+String fido2RpHostStorageKey(String uuid, int deviceId) =>
+    'fido2-rp-host-$uuid-$deviceId';
+
+/// Records the instance host the user confirmed for security keys at
+/// enrollment (it differs from the Edge host they entered).
+Future<void> storeConfirmedFido2Host({
+  required String uuid,
+  required int deviceId,
+  required String host,
+}) => secureStorage.write(
+  key: fido2RpHostStorageKey(uuid, deviceId),
+  value: host,
+);
+
+/// The instance host the user confirmed for security keys, if any.
+Future<String?> readConfirmedFido2Host({
+  required String uuid,
+  required int deviceId,
+}) async {
+  try {
+    return await secureStorage.read(key: fido2RpHostStorageKey(uuid, deviceId));
+  } catch (e) {
+    talker.warning("Failed to read the confirmed security key host: $e");
+    return null;
+  }
+}
+
 Future<void> storeInstanceSecrets({
   required String uuid,
   required int deviceId,
@@ -37,6 +64,7 @@ Future<void> removeInstanceSecrets({
   await secureStorage.delete(key: wireguardKeyStorageKey(uuid, deviceId));
   await secureStorage.delete(key: tokenStorageKey(uuid, deviceId));
   await secureStorage.delete(key: mfaKey);
+  await secureStorage.delete(key: fido2RpHostStorageKey(uuid, deviceId));
   try {
     await biometricSecureStorage.delete(key: mfaKey);
   } catch (e) {

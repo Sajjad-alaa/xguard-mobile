@@ -121,6 +121,12 @@ class TunnelService {
           : null;
 
       await requestNotificationPermissions();
+      final fido2ConfirmedHost = plan.contains(MfaMethod.fido2)
+          ? await readConfirmedFido2Host(
+              uuid: instance.uuid,
+              deviceId: instance.deviceId,
+            )
+          : null;
       final flow = MfaStepFlow(
         navigator: navigator,
         controller: MfaFlowController(
@@ -192,6 +198,7 @@ class TunnelService {
         ),
         proxyUrl: instance.proxyUrl,
         instanceUrl: instance.url,
+        fido2ConfirmedHost: fido2ConfirmedHost,
         secureStorageKey: instance.secureStorageKey,
         openidDisplayName: instance.openidDisplayName,
         openidProvider: instance.openidProviderKind,

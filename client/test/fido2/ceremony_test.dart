@@ -78,17 +78,30 @@ void main() {
     String? pin = '1234',
     List<String> ids = const ['AQID'],
     String instanceUrl = 'https://xguard.example.com/',
-    String? proxyUrl,
+    String proxyUrl = 'https://xguard.example.com/',
+    String? confirmedHost,
   }) => runner.run(
     instanceUrl: instanceUrl,
     proxyUrl: proxyUrl,
+    confirmedHost: confirmedHost,
     challenge: 'q83vEjRWeJA-_q83vEjRWeJA',
     credentialIds: ids,
     pin: pin,
   );
 
   test('asks the key for the instance RP with the canonical hash', () async {
-    final outcome = await run(proxyUrl: 'https://edge.xguard.example.com/');
+    // Core on another host than the Edge the user entered: only after the
+    // user confirmed that host at enrollment.
+    expect(
+      (await run(proxyUrl: 'https://edge.xguard.example.com/') as Fido2Problem)
+          .kind,
+      Fido2ProblemKind.badChallenge,
+    );
+    expect(key.calls, isEmpty);
+    final outcome = await run(
+      proxyUrl: 'https://edge.xguard.example.com/',
+      confirmedHost: 'xguard.example.com',
+    );
     expect(outcome, isA<Fido2Signed>());
     final call = key.calls.single;
     expect(call['rpId'], 'xguard.example.com');
@@ -138,6 +151,7 @@ void main() {
     final unsupported = Fido2CeremonyRunner(platformSupported: () => false);
     final outcome = await unsupported.run(
       instanceUrl: 'https://xguard.example.com',
+      proxyUrl: 'https://xguard.example.com',
       challenge: 'q83vEjRWeJA-_q83vEjRWeJA',
       credentialIds: const ['AQID'],
       pin: '1234',

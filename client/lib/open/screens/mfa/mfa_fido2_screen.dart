@@ -29,14 +29,21 @@ class MfaFido2Screen extends HookConsumerWidget {
 
   /// The XGuard URL the device enrolled with; its domain is the relying party.
   final String instanceUrl;
-  final String? proxyUrl;
+
+  /// The Edge URL the user enrolled with; the relying party must be its host
+  /// or [confirmedHost].
+  final String proxyUrl;
+
+  /// The instance host the user confirmed for security keys at enrollment.
+  final String? confirmedHost;
   final Fido2CeremonyRunner? runner;
 
   const MfaFido2Screen({
     super.key,
     required this.host,
     required this.instanceUrl,
-    this.proxyUrl,
+    required this.proxyUrl,
+    this.confirmedHost,
     this.runner,
   });
 
@@ -91,7 +98,8 @@ class MfaFido2Screen extends HookConsumerWidget {
         final challenge = host.controller.challenge;
         if (challenge == null) {
           host.reportFailure(
-            message: 'The server sent no security key challenge. Start '
+            message:
+                'The server sent no security key challenge. Start '
                 'connecting again.',
             logMessage: 'FIDO2 step opened without a challenge',
           );
@@ -102,6 +110,7 @@ class MfaFido2Screen extends HookConsumerWidget {
         final outcome = await ceremony.run(
           instanceUrl: instanceUrl,
           proxyUrl: proxyUrl,
+          confirmedHost: confirmedHost,
           challenge: challenge,
           credentialIds: host.controller.credentialIds,
           pin: pinController.text,
@@ -111,8 +120,11 @@ class MfaFido2Screen extends HookConsumerWidget {
 
         switch (outcome) {
           case Fido2Problem(:final kind, :final detail):
-            talker.warning('FIDO2 MFA: ${kind.name}${detail == null ? '' : ' ($detail)'}');
-            if (kind == Fido2ProblemKind.cancelled && host.controller.isCancelled) {
+            talker.warning(
+              'FIDO2 MFA: ${kind.name}${detail == null ? '' : ' ($detail)'}',
+            );
+            if (kind == Fido2ProblemKind.cancelled &&
+                host.controller.isCancelled) {
               return;
             }
             if (!outcome.retryable) {
@@ -245,9 +257,11 @@ class MfaFido2Screen extends HookConsumerWidget {
                               style: DgButtonStyle.secondary,
                               size: DgButtonSize.primary,
                               onTap: () => unawaited(
-                                const Fido2Plugin().openNfcSettings().catchError(
-                                  (Object _) {},
-                                ),
+                                const Fido2Plugin()
+                                    .openNfcSettings()
+                                    .catchError(
+                                      (Object _) {},
+                                    ),
                               ),
                             ),
                           ],
@@ -258,7 +272,9 @@ class MfaFido2Screen extends HookConsumerWidget {
                   const SizedBox(height: DgSpacing.xl),
                   DgButton(
                     identifier: 'mfa_fido2_verify',
-                    text: waitingForKey.value ? 'Waiting for the key…' : 'Verify',
+                    text: waitingForKey.value
+                        ? 'Waiting for the key…'
+                        : 'Verify',
                     style: DgButtonStyle.primary,
                     size: DgButtonSize.big,
                     width: double.infinity,

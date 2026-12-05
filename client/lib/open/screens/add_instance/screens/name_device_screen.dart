@@ -7,6 +7,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/data/db/database.dart';
+import 'package:mobile/data/fido2/protocol.dart';
 import 'package:mobile/data/proxy/enrollment.dart';
 import 'package:mobile/logging.dart';
 import 'package:mobile/open/screens/add_instance/cancel_enrollment_dialog.dart';
@@ -42,11 +43,19 @@ class NameDeviceScreen extends HookConsumerWidget {
 
   const NameDeviceScreen({super.key, required this.screenData});
 
+  /// The instance host to confirm for security keys (it differs from the Edge
+  /// host the user entered), or `null`.
+  String? get fido2HostToConfirmForEnrollment => fido2HostToConfirm(
+    screenData.startResponse.instance.url,
+    screenData.proxyUrl.toString(),
+  );
+
   Future<XGuardInstance> _handleRegistration(
     BuildContext context,
     AppDatabase db,
-    String name,
-  ) async {
+    String name, {
+    String? confirmedRpHost,
+  }) async {
     validateInstanceMatchesProxy(
       screenData.startResponse.instance.url,
       screenData.proxyUrl,
@@ -69,6 +78,13 @@ class NameDeviceScreen extends HookConsumerWidget {
       privateKey: keyPair.privKey,
       pollingToken: createResponse.token,
     );
+    if (confirmedRpHost != null) {
+      await storeConfirmedFido2Host(
+        uuid: uuid,
+        deviceId: deviceId,
+        host: confirmedRpHost,
+      );
+    }
     try {
       final instance = await db.managers.xguardInstances.createReturning(
         (o) => o(
@@ -113,6 +129,8 @@ class NameDeviceScreen extends HookConsumerWidget {
     final formKey = useMemoized(() => GlobalKey<FormState>());
     final nameController = useTextEditingController();
     final isLoading = useState(false);
+    final rpHost = fido2HostToConfirmForEnrollment;
+    final rpConfirmed = useState(false);
 
     useEffect(() {
       Future<void> startup() async {
@@ -225,6 +243,29 @@ class NameDeviceScreen extends HookConsumerWidget {
                             return null;
                           },
                         ),
+                        if (rpHost != null) ...[
+                          const SizedBox(height: DgSpacing.xl),
+                          Text(
+                            "This server signs you in with security keys on $rpHost, not on the server address you entered. Allow it only if you trust it; otherwise security keys will not be used for this instance.",
+                            style: DgText.bodySm400.copyWith(
+                              color: DgColor.fgWhite60,
+                            ),
+                          ),
+                          CheckboxListTile(
+                            key: const Key("fido2_rp_host_confirm"),
+                            contentPadding: EdgeInsets.zero,
+                            value: rpConfirmed.value,
+                            onChanged: isLoading.value
+                                ? null
+                                : (value) => rpConfirmed.value = value ?? false,
+                            title: Text(
+                              "Allow security keys for $rpHost",
+                              style: DgText.bodySm400.copyWith(
+                                color: DgColor.fgWhite100,
+                              ),
+                            ),
+                          ),
+                        ],
                       ]),
                     ),
                   ),
@@ -249,6 +290,9 @@ class NameDeviceScreen extends HookConsumerWidget {
                                   context,
                                   db,
                                   nameController.text.trim(),
+                                  confirmedRpHost: rpConfirmed.value
+                                      ? rpHost
+                                      : null,
                                 );
                                 if (context.mounted) {
                                   BiometrySetupScreenRoute(
